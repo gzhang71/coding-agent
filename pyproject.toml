@@ -3,7 +3,7 @@ name = "repo-fix-agent"
 version = "0.1.0"
 description = "Bug-fixing agent that plugs onto a repo, plus a teacher->student distillation pipeline"
 requires-python = ">=3.10"
-dependencies = ["pytest>=8"]
+dependencies = ["pytest>=8", "pyyaml>=6"]
 
 [project.optional-dependencies]
 teacher = ["anthropic>=0.100"]

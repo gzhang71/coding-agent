@@ -48,6 +48,8 @@ label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
 .hint { font-size: 12px; color: var(--muted); font-weight: 400; }
 input[type=text], input[type=number], select, textarea { width: 100%; font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
 textarea { font-family: var(--mono); font-size: 12px; min-height: 70px; }
+textarea.prose { font: inherit; min-height: 110px; resize: vertical; }
+.off { opacity: .5; }
 input.big { font-size: 16px; padding: 12px 14px; }
 .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 16px; }
 .checks label { display: flex; gap: 8px; align-items: center; font-weight: 400; margin: 6px 0; }
@@ -59,8 +61,18 @@ details summary { cursor: pointer; color: var(--muted); margin-top: 14px; }
 .jobhead .actions { margin-left: auto; display: flex; gap: 8px; }
 .badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--idle-bg); color: var(--muted); white-space: nowrap; }
 .b-verified, .b-done, .b-open { background: var(--ok-bg); color: var(--ok); }
-.b-fixing, .b-verifying, .b-cloning, .b-setup, .b-discovering, .b-running, .b-opening { background: var(--run-bg); color: var(--run); }
-.b-unverified, .b-no_fix, .b-cancelled { background: var(--warn-bg); color: var(--warn); }
+.b-fixing, .b-checking, .b-verifying, .b-profiling, .b-cloning, .b-setup, .b-discovering, .b-analyzing, .b-reviewing, .b-approved, .b-running, .b-opening { background: var(--run-bg); color: var(--run); }
+.b-unverified, .b-no_fix, .b-cancelled, .b-needs_review { background: var(--warn-bg); color: var(--warn); }
+.review { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-size: 13px; }
+.review .head { font-weight: 600; margin-bottom: 4px; }
+.review .repro { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 6px; }
+.stat.attn b { color: var(--warn); }
+.lint { font-size: 12px; margin-top: 8px; }
+.lint.ok { color: var(--ok); } .lint.bad { color: var(--bad); }
+.lint ul { margin: 4px 0 0; padding-left: 18px; font-family: var(--mono); word-break: break-all; }
+.conv ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.conv code { font-size: 12px; }
+.conv .grp { margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
 .b-failed, .b-regressed { background: var(--bad-bg); color: var(--bad); }
 .stepper { display: flex; gap: 6px; margin: 18px 0 4px; flex-wrap: wrap; }
 .stage { flex: 1; min-width: 110px; padding: 8px 10px; border-radius: 8px; background: var(--idle-bg); color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -122,10 +134,14 @@ const api = async (path, opts = {}) => {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 };
-const ACTIVE = new Set(["queued", "cloning", "setup", "discovering", "fixing"]);
+const ACTIVE = new Set(["queued", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
+const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying"]);
+const REVIEWABLE = new Set(["needs_review", "rejected"]);
 const LABEL = {queued: "queued", cloning: "cloning", setup: "installing deps", discovering: "finding bugs", fixing: "fixing",
   done: "done", failed: "failed", cancelled: "cancelled", verifying: "verifying", verified: "verified",
-  unverified: "unverified", regressed: "regressed", no_fix: "no fix", open: "PR open", opening: "opening PR"};
+  unverified: "unverified", regressed: "regressed", no_fix: "no fix", open: "PR open", opening: "opening PR",
+  analyzing: "analyzing", reviewing: "reviewing", needs_review: "needs your review", rejected: "reviewer: not a bug",
+  approved: "approved", dismissed: "dismissed", profiling: "learning conventions", checking: "running checks"};
 const badge = s => `<span class="badge b-${esc(s)}">${esc(LABEL[s] || s)}</span>`;
 const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
 const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
@@ -153,24 +169,27 @@ function renderNew(prefill = {}) {
   $("#main").innerHTML = `
   <div class="card">
     <h2 style="margin:0 0 4px;font-size:20px">Fix the bugs in a repository</h2>
-    <div class="hint">The agent clones the repo, finds failing tests (and optionally open bug issues), fixes each one in an isolated sandbox, re-runs the tests to verify, and prepares one pull request per fix.</div>
+    <div class="hint">The agent clones the repo and fixes the bug you describe. Leave the description empty and it finds bugs itself: failing tests, plus an analysis agent that reads the code and a reviewer agent that checks each finding. Fixes run in an isolated sandbox and are re-tested; each becomes its own pull request.</div>
     <form id="newform">
-      <label for="repo_url">Repository URL</label>
-      <input class="big" id="repo_url" type="text" placeholder="https://github.com/owner/repo" autocomplete="off" required value="${esc(prefill.repo_url || "")}">
+      <label for="repo_url">Repository URL/Path <span class="hint">(a GitHub URL, any git URL, or a folder on this machine; PRs need a GitHub repo, otherwise you get patches)</span></label>
+      <input class="big" id="repo_url" type="text" placeholder="https://github.com/owner/repo  or  /path/to/local/repo" autocomplete="off" required value="${esc(prefill.repo_url || "")}">
+      <label for="bug_description">Describe the bug <span class="hint">(optional: leave empty to find bugs automatically)</span></label>
+      <textarea class="prose" id="bug_description" maxlength="20000" placeholder="What goes wrong, how to trigger it, and what you expected. Error messages and stack traces help.">${esc(prefill.bug_description || "")}</textarea>
       <div class="row">
         <div><label for="model">Model</label><select id="model">${models}</select></div>
         <div><label for="branch">Branch <span class="hint">(default branch if empty)</span></label><input id="branch" type="text" placeholder="default branch"></div>
-        <div><label for="max_bugs">Max bugs</label><input id="max_bugs" type="number" min="1" max="50" value="10"></div>
+        <div class="auto-only"><label for="max_bugs">Max bugs</label><input id="max_bugs" type="number" min="1" max="50" value="10"></div>
       </div>
-      <label>Find bugs from</label>
+      <div class="auto-only"><label>Find bugs from</label>
       <div class="checks">
         <label><input type="checkbox" id="src_tests" checked> Failing tests <span class="hint">(fixes are verified by re-running them)</span></label>
         <label><input type="checkbox" id="src_issues"> Open GitHub issues labeled <code>bug</code> <span class="hint">(no test to verify; marked unverified)</span></label>
-      </div>
+        <label><input type="checkbox" id="analyze" checked> Analysis agent <span class="hint">(reads the code for bugs the tests miss; a reviewer checks each one. High-confidence fixes get a PR automatically, the rest wait for you)</span></label>
+      </div></div>
       <label>Pull requests</label>
       <div class="checks">
         <label><input type="radio" name="prmode" value="review" checked> Let me review each fix, then open PRs</label>
-        <label><input type="radio" name="prmode" value="auto"> Open PRs automatically for verified fixes</label>
+        <label><input type="radio" name="prmode" value="auto"> Open PRs automatically for verified fixes <span class="hint">(high-confidence analysis findings always get one)</span></label>
       </div>
       <details>
         <summary>Advanced</summary>
@@ -183,6 +202,11 @@ function renderNew(prefill = {}) {
           <div><label for="max_steps">Max agent steps per bug</label><input id="max_steps" type="number" min="5" max="150" value="40"></div>
           <div><label for="test_timeout">Test timeout (s)</label><input id="test_timeout" type="number" min="30" max="7200" value="900"></div>
         </div>
+        <div class="checks" style="margin-top:14px">
+          <label><input type="checkbox" id="profile" checked> Learn the repo's conventions <span class="hint">(its lint, format and type checks; a fix that adds violations gets one cleanup try, then no automatic PR)</span></label>
+        </div>
+        <label for="user_rules">Your rules for this repo <span class="hint">(optional, one per line; saved for the repo and given to the agent ahead of the repo's own conventions. Leave empty to keep the saved ones)</span></label>
+        <textarea class="prose" id="user_rules" style="min-height:70px" placeholder="Use logging, never print&#10;Keep public function signatures unchanged"></textarea>
       </details>
       <div style="margin-top:18px;display:flex;gap:12px;align-items:center">
         <button class="primary" type="submit" id="startbtn">Find and fix bugs</button>
@@ -193,17 +217,31 @@ function renderNew(prefill = {}) {
     <div class="how">
       <div><b>1. Clone</b>Your GitHub login is used for private repos; nothing leaves this machine except the model calls.</div>
       <div><b>2. Sandbox</b>Dependencies install once; the agent then works in containers with no network.</div>
-      <div><b>3. Verify</b>A fix counts only if its tests pass and nothing that passed before breaks.</div>
-      <div><b>4. PRs</b>One branch and PR per fix, each based on the original commit.</div>
+      <div><b>3. Find & review</b>Without a description, failing tests become bugs, and an analysis agent's findings are checked by a reviewer agent.</div>
+      <div><b>4. Verify</b>A fix counts only if its tests pass and nothing that passed before breaks.</div>
+      <div><b>5. PRs</b>One branch and PR per fix, each based on the original commit.</div>
     </div>
   </div>`;
+  const syncMode = () => {
+    const described = !!$("#bug_description").value.trim();
+    document.querySelectorAll(".auto-only").forEach(el => {
+      el.classList.toggle("off", described);
+      el.querySelectorAll("input").forEach(i => i.disabled = described);
+    });
+    $("#startbtn").textContent = described ? "Fix this bug" : "Find and fix bugs";
+  };
+  $("#bug_description").addEventListener("input", syncMode);
+  syncMode();
   $("#newform").addEventListener("submit", async e => {
     e.preventDefault();
+    const bug_description = $("#bug_description").value.trim() || null;
     const sources = [$("#src_tests").checked && "tests", $("#src_issues").checked && "issues"].filter(Boolean);
-    if (!sources.length) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
-    const body = {repo_url: $("#repo_url").value.trim(), model: $("#model").value, branch: $("#branch").value.trim() || null,
+    const analyze = $("#analyze").checked;
+    if (!bug_description && !sources.length && !analyze) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
+    const body = {repo_url: $("#repo_url").value.trim(), bug_description, analyze, model: $("#model").value, branch: $("#branch").value.trim() || null,
       max_bugs: +$("#max_bugs").value, sources, auto_pr: document.querySelector("input[name=prmode]:checked").value === "auto",
       test_cmd: $("#test_cmd").value.trim(), setup_cmd: $("#setup_cmd").value.trim() || null,
+      profile: $("#profile").checked, user_rules: $("#user_rules").value.trim() || null,
       workers: +$("#workers").value, max_steps: +$("#max_steps").value, test_timeout: +$("#test_timeout").value};
     $("#startbtn").disabled = true;
     try { const job = await api("/api/jobs", {method: "POST", body: JSON.stringify(body)}); location.hash = `#/job/${job.id}`; }
@@ -225,7 +263,7 @@ async function openJob(id) {
     if (events.length) lastSeq = events[events.length - 1].seq;
     const sig = JSON.stringify({...job, events: lastSeq});   // re-render only when something changed,
     if (sig !== lastSig) { lastSig = sig; renderJob(job); }   // so clicks and selections survive polling
-    const busy = ACTIVE.has(job.status) || job.bugs.some(b => b.pr && b.pr.state === "opening");
+    const busy = ACTIVE.has(job.status) || job.bugs.some(b => BUG_BUSY.has(b.status) || (b.pr && b.pr.state === "opening"));
     pollTimer = setTimeout(() => openJob(id), busy ? 1500 : 6000);
     loadJobs();
   } catch (err) {
@@ -234,9 +272,12 @@ async function openJob(id) {
 }
 
 function stages(job) {
-  const order = ["cloning", "setup", "discovering", "fixing", "done"];
-  const names = {cloning: "Clone", setup: "Environment", discovering: "Find bugs", fixing: "Fix & verify", done: "Review & PRs"};
-  const list = CONFIG.backend === "docker" ? order : order.filter(s => s !== "setup");
+  const order = ["cloning", "setup", "profiling", "discovering", "analyzing", "fixing", "done"];
+  const names = {cloning: "Clone", setup: "Environment", profiling: "Conventions", discovering: job.config.bug_description ? "Baseline tests" : "Find bugs",
+    analyzing: "Analyze & review", fixing: "Fix & verify", done: "Review & PRs"};
+  const analyzes = job.config.analyze && !job.config.bug_description;
+  const list = order.filter(s => (s !== "setup" || CONFIG.backend === "docker") && (s !== "analyzing" || analyzes)
+    && (s !== "profiling" || job.config.profile !== false));
   let idx = list.indexOf(job.status);
   if (job.status === "queued") idx = -1;
   const terminalBad = job.status === "failed" || job.status === "cancelled";
@@ -247,9 +288,12 @@ function stages(job) {
   }).join("")}</div>`;
 }
 function lastStageReached(job, list) {
+  if (job.bugs.some(b => b.source !== "analysis" && b.status !== "queued") || job.bugs.some(b => b.patch)) return "fixing";
+  if (job.bugs.some(b => b.source === "analysis") && list.includes("analyzing")) return "analyzing";
   if (job.bugs.length) return "fixing";
   if (job.baseline && job.baseline.passed !== undefined) return "discovering";
-  if (job.image) return "discovering";
+  if (job.profile && job.profile.checks) return "discovering";
+  if (job.image) return list.includes("profiling") ? "profiling" : "discovering";
   if (job.repo && job.repo.base_sha) return list.includes("setup") ? "setup" : "discovering";
   return "cloning";
 }
@@ -267,32 +311,52 @@ function bugCard(job, b) {
     const r = v.targets ? v.targets[t] : undefined;
     return `<li class="${r === true ? "y" : r === false ? "n" : "q"}">${r === true ? "✓" : r === false ? "✗" : "•"} ${esc(t)}</li>`;
   }).join("")}${b.tests.length > 12 ? `<li class="q">… ${b.tests.length - 12} more</li>` : ""}</ul>` : "";
-  const running = b.status === "fixing" || b.status === "verifying";
-  const live = running ? `<div class="live">${b.status === "verifying" ? "re-running the test suite with the fix…" : `step ${b.steps}/${job.config.max_steps} · ${esc(b.last_action || "thinking…")}`}</div>` : "";
+  const running = b.status === "fixing" || b.status === "verifying" || b.status === "reviewing";
+  const live = (running || b.status === "checking") ? `<div class="live">${b.status === "checking" ? "running the repo's checks on the changed files…" : b.status === "verifying" ? "re-running the test suite with the fix…"
+    : `${b.status === "reviewing" ? "reviewer · " : ""}step ${b.steps} · ${esc(b.last_action || "thinking…")}`}</div>` : "";
+  const r = b.review || {};
+  const review = r.confidence ? `<div class="review">
+      <div class="head">Reviewer: ${r.real === false ? "not a real bug" : `${esc(r.confidence)} confidence`}${r.reproduced ? " · reproduced" : " · not reproduced"}</div>
+      ${r.reasoning ? `<div>${esc(r.reasoning)}</div>` : ""}
+      ${r.repro ? `<div class="repro">${esc(r.repro)}</div>` : ""}
+    </div>` : "";
+  const lg = b.lint || {};
+  const lintFailed = lg.checks && lg.checks.length && !lg.passed;
+  const lint = !(lg.checks && lg.checks.length) ? "" : lg.passed
+    ? `<div class="lint ok">✓ ${esc(lg.checks.map(c => c.name).join(", "))}: no new violations${lg.retried ? " (after one cleanup try)" : ""}</div>`
+    : `<div class="lint bad">✗ adds check violations${lg.retried ? " (still, after one cleanup try)" : ""}; no automatic PR
+        <ul>${lg.checks.flatMap(c => c.new.slice(0, 8).map(v => `<li>${esc(c.name)}: ${esc(v)}</li>`)).join("")}</ul></div>`;
+  const decide = REVIEWABLE.has(b.status) ? `<button class="primary" data-approve="${esc(b.id)}">Approve &amp; fix</button>
+      <button data-dismiss="${esc(b.id)}">Dismiss</button>` : "";
   let pr = "";
   if (b.pr && b.pr.state === "open") pr = `<a class="btn" href="${esc(b.pr.url)}" target="_blank" rel="noopener">${badge("open")} PR #${esc(b.pr.number)}</a>`;
   else if (b.pr && b.pr.state === "opening") pr = `<button disabled>${badge("opening")}</button>`;
   else if (b.patch && job.repo.can_open_prs) {
     const isConf = confirming === b.id;
-    const risky = b.status !== "verified";
+    const risky = b.status !== "verified" || lintFailed;
     pr = `<button class="${isConf ? "confirm" : risky ? "" : "primary"}" data-pr="${esc(b.id)}">${isConf ? `Confirm: open PR on ${esc(job.repo.slug)}` : risky ? "Open PR anyway" : "Open PR"}</button>`;
   }
   const meta = [];
   if (v.passed !== undefined) meta.push(`suite after fix: ${v.passed} passed, ${v.failed} failed` +
     (v.new_failures && !v.new_failures.length ? ` (no new failures${v.failed ? "; the rest failed before too" : ""})` : ""));
   if (v.new_failures && v.new_failures.length) meta.push(`<span style="color:var(--bad)">new failures: ${v.new_failures.map(esc).slice(0, 4).join(", ")}</span>`);
-  if (b.status === "unverified") meta.push("no failing test reproduces this issue; review the diff");
+  if (v.skipped) meta.push(`<span style="color:var(--warn)">not checked for regressions: ${esc(v.skipped)}</span>`);
+  if (b.status === "unverified") meta.push(b.source !== "issue" ? "no test checks this fix; review the diff"
+                                                                    : "no failing test reproduces this issue; review the diff");
   return `<div class="bug" id="bug-${esc(b.id)}">
     <div class="top">
       <div class="title">${esc(b.title)}</div>
-      <span class="chip">${b.source === "issue" ? `issue #${esc(b.issue_number)}` : "failing tests"}</span>
+      <span class="chip">${b.source === "issue" ? `issue #${esc(b.issue_number)}` : b.source === "described" ? "your report" : b.source === "analysis" ? "analysis" : "failing tests"}</span>
       ${badge(b.status)}
     </div>
     ${live}${tests}
+    ${b.report ? `<details ${REVIEWABLE.has(b.status) ? "open" : ""}><summary>Bug report</summary><div class="summarytext">${esc(b.report)}</div></details>` : ""}
+    ${review}
     ${b.summary && !running ? `<div class="summarytext">${esc(b.summary)}</div>` : ""}
+    ${lint}
     ${b.error ? `<div class="prerr">${esc(b.error)}</div>` : ""}
     <div class="btns">
-      ${pr}
+      ${decide}${pr}
       ${b.patch ? `<button data-diff="${esc(b.id)}">${openDiffs.has(b.id) ? "Hide diff" : `View diff (${b.patch.split("\n").filter(l => /^[+-](?![+-]{2})/.test(l)).length} lines)`}</button>
       <a class="btn" href="/api/jobs/${esc(job.id)}/bugs/${esc(b.id)}/patch">Download patch</a>` : ""}
       <button data-log="${esc(b.id)}">${logFilter === b.id ? "All activity" : "Activity"}</button>
@@ -303,10 +367,27 @@ function bugCard(job, b) {
   </div>`;
 }
 
+function conventionsCard(job) {
+  const p = job.profile || {};
+  const checks = p.checks || [], rules = p.rules || [], mine = p.user_rules || [];
+  if (!checks.length && !rules.length && !mine.length && !p.error) return "";
+  const status = c => c.baseline ? (c.baseline.status === "clean" ? `<span class="badge b-done">clean</span>`
+    : `<span class="badge b-unverified">${esc(c.baseline.violations)} existing</span>`) : "";
+  return `<div class="card conv">
+    <h3 style="margin:0;font-size:15px">Repo conventions <span class="hint">· given to every fixing agent; fixes may not add check violations</span></h3>
+    ${p.error ? `<div class="error">Couldn't build the profile: ${esc(p.error)}</div>` : ""}
+    ${checks.length ? `<div class="grp">Checks</div><ul>${checks.map(c => `<li>${esc(c.name)} <code>${esc(c.command)}</code> ${status(c)}${c.source ? ` <span class="hint">from ${esc(c.source)}</span>` : ""}</li>`).join("")}</ul>` : ""}
+    ${mine.length ? `<div class="grp">Your rules</div><ul>${mine.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+    ${rules.length ? `<div class="grp">From the repo</div><ul>${rules.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+    ${(p.dropped || []).length ? `<details><summary>Dropped (${p.dropped.length})</summary><ul>${p.dropped.map(d => `<li>${esc(d)}</li>`).join("")}</ul></details>` : ""}
+  </div>`;
+}
+
 function renderJob(job) {
   const scrollLog = $("#log"); const atBottom = !scrollLog || scrollLog.scrollTop + scrollLog.clientHeight >= scrollLog.scrollHeight - 20;
   const n = job.bugs.length, ver = job.bugs.filter(b => b.status === "verified").length;
   const prs = job.bugs.filter(b => b.pr && b.pr.state === "open").length;
+  const waiting = job.bugs.filter(b => REVIEWABLE.has(b.status)).length;
   const canBulk = job.repo.can_open_prs && job.bugs.some(b => b.status === "verified" && !(b.pr && ["open", "opening"].includes(b.pr.state)));
   const bulkN = job.bugs.filter(b => b.status === "verified" && !(b.pr && ["open", "opening"].includes(b.pr.state))).length;
   const base = job.repo.base_branch ? `${esc(job.repo.base_branch)} @ ${esc((job.repo.base_sha || "").slice(0, 8))} · ` : "";
@@ -324,21 +405,31 @@ function renderJob(job) {
     ${stages(job)}
     ${job.error ? `<div class="error">${esc(job.error)}</div>` : ""}
     <div class="summary">
-      ${bl}<div class="stat"><b>${n}</b>bugs</div><div class="stat"><b>${ver}</b>verified fixes</div><div class="stat"><b>${prs}</b>PRs open</div>
+      ${bl}<div class="stat"><b>${n}</b>bugs</div><div class="stat"><b>${ver}</b>verified fixes</div><div class="stat"><b>${prs}</b>PRs open</div>${waiting ? `<div class="stat attn"><b>${waiting}</b>waiting for your review</div>` : ""}
       <div class="grow"></div>
       ${canBulk ? `<button class="${confirming === "*" ? "confirm" : "primary"}" id="bulk">${confirming === "*" ? `Confirm: open ${bulkN} PR${bulkN > 1 ? "s" : ""} on ${esc(job.repo.slug)}` : `Open PRs for ${bulkN} verified fix${bulkN > 1 ? "es" : ""}`}</button>` : ""}
       ${!job.repo.can_open_prs && job.repo.base_sha && n ? `<span class="hint">Not a GitHub repo: download the patches.</span>` : ""}
     </div>
   </div>
-  ${n ? `<div class="card"><h3 style="margin:0;font-size:15px">Fixes</h3>${job.bugs.map(b => bugCard(job, b)).join("")}</div>` :
-    job.status === "done" ? `<div class="card empty">No bugs found: the test suite passes${job.config.sources.includes("issues") ? " and there are no open bug issues" : ""}.</div>` : ""}
+  ${conventionsCard(job)}
+  ${n ? `<div class="card"><h3 style="margin:0;font-size:15px">Bugs</h3>${job.bugs.map(b => bugCard(job, b)).join("")}</div>` :
+    job.status === "done" ? `<div class="card empty">No bugs found: the test suite passes${job.config.sources.includes("issues") ? ", there are no open bug issues" : ""}${job.config.analyze ? " and the analysis agent found nothing" : ""}.</div>` : ""}
   <div class="card">
     <h3 style="margin:0 0 10px;font-size:15px">Activity ${logFilter ? `<span class="hint">· ${esc(logFilter)} only</span>` : ""}</h3>
     <div class="log" id="log">${filtered.map(e => `<div><span class="t">${clock(e.t)}</span>${e.bug ? `<span class="bid">[${esc(e.bug)}]</span>` : ""}${esc(e.msg)}</div>`).join("") || `<div class="t">waiting…</div>`}</div>
   </div>`;
   const lg = $("#log"); if (atBottom) lg.scrollTop = lg.scrollHeight;
   const c = $("#cancel"); if (c) c.onclick = async () => { c.disabled = true; await api(`/api/jobs/${job.id}/cancel`, {method: "POST"}); openJob(job.id); };
-  $("#rerun").onclick = () => { location.hash = "#/new"; setTimeout(() => { $("#repo_url").value = job.config.repo_url; }, 0); };
+  $("#rerun").onclick = () => {
+    location.hash = "#/new";
+    setTimeout(() => {
+      $("#repo_url").value = job.config.repo_url;
+      $("#bug_description").value = job.config.bug_description || "";
+      $("#analyze").checked = job.config.analyze !== false;
+      $("#profile").checked = job.config.profile !== false;
+      $("#bug_description").dispatchEvent(new Event("input"));
+    }, 0);
+  };
   const bulk = $("#bulk");
   if (bulk) bulk.onclick = async () => {
     if (confirming !== "*") { confirming = "*"; return renderJob(job); }
@@ -351,6 +442,12 @@ function renderJob(job) {
     if (confirming !== id) { confirming = id; return renderJob(job); }
     confirming = null; btn.disabled = true;
     try { await api(`/api/jobs/${job.id}/bugs/${id}/pr`, {method: "POST"}); } catch (err) { alertInline(err.message); }
+    openJob(job.id);
+  });
+  document.querySelectorAll("[data-approve], [data-dismiss]").forEach(btn => btn.onclick = async () => {
+    const id = btn.dataset.approve || btn.dataset.dismiss, act = btn.dataset.approve ? "approve" : "dismiss";
+    btn.disabled = true;
+    try { await api(`/api/jobs/${job.id}/bugs/${id}/${act}`, {method: "POST"}); } catch (err) { alertInline(err.message); }
     openJob(job.id);
   });
   document.querySelectorAll("[data-diff]").forEach(btn => btn.onclick = () => {

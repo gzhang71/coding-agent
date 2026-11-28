@@ -6,9 +6,24 @@ Bug sources
     only if the group's tests pass afterwards and no test that passed before now fails.
   * GitHub issues labeled `bug` (optional): the issue text is the problem statement. There is no
     failing test, so such fixes are only checked for regressions and are marked "unverified".
+  * analysis (`analyze`, on by default when there is no bug description): an analyst agent reads
+    the code for bugs the tests miss and a reviewer agent checks each one (see analysis.py).
+    High-confidence findings are fixed and get a PR automatically, provided the fix breaks no
+    test; low-confidence ones wait in the dashboard until the user approves or dismisses them.
+  * a bug the user describes (`bug_description`): the job fixes only that bug and ignores the
+    other sources. The suite still runs first as a regression baseline; if it can't run, the job
+    goes on without regression checks. The fix is marked "unverified", like an issue fix.
 
-Each bug is fixed independently from the base commit, so every PR applies on its own. PRs are
-opened only for the user's request (or automatically for *verified* fixes when auto_pr is set).
+Conventions (`profile`, on by default): after setup, a profile agent records the repo's own lint /
+format / type checks and written rules (see profile.py; cached per repo until its configs change).
+They go into every fixing agent's task, and a gate runs the checks on the files a fix changes,
+before and after the patch: a fix that adds violations gets one retry with the errors, and if
+they remain it gets no automatic PR.
+
+The suite always runs first, as the baseline that "breaks no test" is measured against. Each bug
+is fixed independently from the base commit, so every PR applies on its own. PRs are opened on
+the user's request, automatically for *verified* fixes when auto_pr is set, and automatically
+for high-confidence or user-approved analysis findings whose fix breaks nothing.
 """
 from __future__ import annotations
 
@@ -29,9 +44,14 @@ from typing import Any, Callable
 from ..agent import run_agent
 from ..env import RepoEnv
 from ..pipeline.parallel import pmap
+from .analysis import bug_report, find_bugs, review_bug
+from .profile import (ProfileStore, baseline, build_profile, changed_files, compare, config_fingerprint,
+                      conventions_text, install_script, lint_feedback, parse_user_rules, run_check, targets)
 from .forge import ForgeError, LocalForge, RepoRef, git, make_forge, parse_repo_url
 
 DEFAULT_TEST_CMD = "python -m pytest -q -p no:cacheprovider"
+MAX_DESCRIPTION = 20_000
+REVIEWABLE = ("needs_review", "rejected")   # findings waiting for the user
 _OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED) (\S+)")
 _SECTION = re.compile(r"^_{3,} (.+?) _{3,}$")
 
@@ -126,15 +146,30 @@ class JobConfig:
     workers: int = 2
     auto_pr: bool = False
     test_timeout: int = 900
+    bug_description: str | None = None   # set: fix only this user-described bug
+    analyze: bool = True                 # no description: analyst + reviewer agents look for more bugs
+    profile: bool = True                 # learn the repo's lint/format/type checks and gate fixes on them
+    user_rules: str | None = None        # one rule per line; saved for the repo, beats its own conventions
 
     @classmethod
     def from_dict(cls, d: dict) -> "JobConfig":
         known = {f.name for f in dataclasses.fields(cls)}
         cfg = cls(**{k: v for k, v in d.items() if k in known and v not in (None, "")})
+        if cfg.bug_description is not None:
+            cfg.bug_description = str(cfg.bug_description).strip() or None
+            if cfg.bug_description and len(cfg.bug_description) > MAX_DESCRIPTION:
+                raise ValueError(f"bug description is too long ({len(cfg.bug_description)} chars; "
+                                 f"max {MAX_DESCRIPTION})")
+        if cfg.user_rules is not None:
+            cfg.user_rules = str(cfg.user_rules).strip() or None
+            if cfg.user_rules and len(cfg.user_rules) > MAX_DESCRIPTION:
+                raise ValueError("repo rules are too long")
         cfg.max_bugs = max(1, min(int(cfg.max_bugs), 50))
         cfg.max_steps = max(5, min(int(cfg.max_steps), 150))
         cfg.workers = max(1, min(int(cfg.workers), 8))
-        cfg.sources = [s for s in cfg.sources if s in ("tests", "issues")] or ["tests"]
+        cfg.sources = [s for s in cfg.sources if s in ("tests", "issues")]
+        if not cfg.sources and not cfg.analyze:   # analysis alone is a valid choice; nothing at all isn't
+            cfg.sources = ["tests"]
         return cfg
 
 
@@ -142,11 +177,14 @@ class JobConfig:
 class Bug:
     id: str
     title: str
-    source: str                      # tests | issue
+    source: str                      # tests | issue | analysis | described
     problem_statement: str
     tests: list[str] = field(default_factory=list)
     issue_number: int | None = None
-    status: str = "queued"           # queued fixing verifying verified unverified regressed no_fix failed cancelled
+    # queued fixing verifying verified unverified regressed no_fix failed cancelled;
+    # analysis findings first: reviewing -> queued (high confidence) | needs_review | rejected,
+    # then the user: needs_review/rejected -> approved (then fixed) | dismissed
+    status: str = "queued"
     steps: int = 0
     last_action: str = ""
     patch: str = ""
@@ -154,13 +192,17 @@ class Bug:
     verification: dict = field(default_factory=dict)
     error: str | None = None
     pr: dict | None = None           # {"url", "number", "branch", "state": opening|open|failed, "error"}
+    report: str = ""                 # bug report shown to the user (analysis findings, described bugs)
+    review: dict = field(default_factory=dict)   # reviewer verdict (analysis.review_bug)
+    auto_pr: bool = False            # open a PR once fixed without regressions (high confidence / approved)
+    lint: dict = field(default_factory=dict)     # gate result: {"passed", "checks": [{"name", "new"}], "retried"}
 
 
 @dataclass
 class Job:
     id: str
     config: JobConfig
-    status: str = "queued"           # queued cloning setup discovering fixing done failed cancelled
+    status: str = "queued"           # queued cloning setup profiling discovering analyzing fixing done failed cancelled
     created: float = field(default_factory=time.time)
     finished: float | None = None
     repo: dict = field(default_factory=dict)       # slug, is_github, base_branch, base_sha, can_open_prs
@@ -169,6 +211,7 @@ class Job:
     events: list[dict] = field(default_factory=list)
     error: str | None = None
     image: str | None = None
+    profile: dict = field(default_factory=dict)    # conventions used by this job (profile.py)
 
     def to_dict(self, since: int = 0, full: bool = True) -> dict[str, Any]:
         d = asdict(self)
@@ -201,13 +244,15 @@ class JobStore:
                 d = json.loads(p.read_text())
                 job = Job(id=d["id"], config=JobConfig.from_dict(d["config"]),
                           **{k: d[k] for k in ("status", "created", "finished", "repo", "baseline", "events",
-                                               "error", "image") if k in d})
+                                               "error", "image", "profile") if k in d})
                 job.bugs = [Bug(**b) for b in d.get("bugs", [])]
                 if job.status not in ("done", "failed", "cancelled"):
                     job.status, job.error = "failed", "server restarted while the job was running"
                 for b in job.bugs:
-                    if b.status in ("queued", "fixing", "verifying"):
+                    if b.status in ("queued", "fixing", "checking", "verifying", "approved"):
                         b.status = "cancelled"
+                    elif b.status == "reviewing":   # unreviewed finding: the user decides
+                        b.status = "needs_review"
                     if b.pr and b.pr.get("state") == "opening":
                         b.pr = {"state": "failed", "error": "server restarted"}
                 self.jobs[job.id] = job
@@ -286,6 +331,8 @@ class JobRunner:
         self.build_image = build_image
         self.pool = ThreadPoolExecutor(max_jobs, thread_name_prefix="job")
         self.pr_pool = ThreadPoolExecutor(2, thread_name_prefix="pr")   # PR clicks don't wait behind jobs
+        self.approve_pool = ThreadPoolExecutor(2, thread_name_prefix="approved")
+        self.profiles = ProfileStore(store.root / "profiles")
         self._cancel: dict[str, threading.Event] = {}
         self._repo_locks: dict[str, threading.Lock] = {}
         self._forges: dict[str, LocalForge] = {}
@@ -306,6 +353,27 @@ class JobRunner:
         if ev:
             ev.set()
             self._log(job, "cancel requested")
+
+    def approve(self, job: Job, bug: Bug, wait: bool = False) -> None:
+        """The user confirms a low-confidence finding: fix it, then open a PR if nothing breaks."""
+        if bug.status not in REVIEWABLE:
+            raise ValueError("this bug is not waiting for review")
+        if job.status == "cancelled":
+            raise ValueError("this run was cancelled; start a new run")
+        bug.status, bug.auto_pr = "approved", True
+        self._log(job, "approved by you; fixing", bug)
+        self.store.save(job)
+        if wait:
+            self._fix_approved(job, bug)
+        else:
+            self.approve_pool.submit(self._fix_approved, job, bug)
+
+    def dismiss(self, job: Job, bug: Bug) -> None:
+        if bug.status not in REVIEWABLE:
+            raise ValueError("this bug is not waiting for review")
+        bug.status = "dismissed"
+        self._log(job, "dismissed by you", bug)
+        self.store.save(job)
 
     def open_pr(self, job: Job, bug: Bug, wait: bool = False) -> None:
         if not bug.patch:
@@ -375,29 +443,43 @@ class JobRunner:
                 job.image = self.build_image(repo, f"repo-fix-env:{job.id}", cfg.setup_cmd)
                 self._log(job, f"environment image {job.image} ready")
 
-            self._stage(job, "discovering", "running the test suite to find failing tests")
+            if cfg.profile:
+                self._stage(job, "profiling", "learning the repo's lint, format and type checks")
+                self._profile(job, repo)
+            elif cfg.user_rules:
+                job.profile = {"user_rules": parse_user_rules(cfg.user_rules)}
+
+            self._stage(job, "discovering", "running the test suite for a regression baseline"
+                        if cfg.bug_description else "running the test suite to find failing tests")
             bugs = self._discover(job, forge)
             job.bugs = bugs[:cfg.max_bugs]
             if len(bugs) > cfg.max_bugs:
                 self._log(job, f"found {len(bugs)} bugs; fixing the first {cfg.max_bugs} (raise 'max bugs' for more)")
+            if cfg.analyze and not cfg.bug_description:
+                self._stage(job, "analyzing", "analysis agent is reading the code for bugs the tests miss")
+                self._analyze(job)
             if not job.bugs:
                 job.status, job.finished = "done", time.time()
-                self._log(job, "no bugs found: the test suite passes" +
-                          (" and there are no open bug issues" if "issues" in cfg.sources else ""))
+                self._log(job, "no bugs found: the test suite passes"
+                          + (", there are no open bug issues" if "issues" in cfg.sources else "")
+                          + (" and the analysis agent found nothing" if cfg.analyze else ""))
                 self.store.save(job)
                 return
 
-            self._stage(job, "fixing", f"fixing {len(job.bugs)} bug(s), {cfg.workers} at a time")
-            pmap(lambda b: self._fix(job, b), job.bugs, cfg.workers)
+            todo = [b for b in job.bugs if b.status == "queued"]
+            if todo:
+                self._stage(job, "fixing", f"fixing {len(todo)} bug(s), {cfg.workers} at a time")
+                pmap(lambda b: self._fix(job, b), todo, cfg.workers)
             self._check(job)
 
-            if cfg.auto_pr and forge.can_open_prs:
-                for b in job.bugs:
-                    if b.status == "verified":
-                        self.open_pr(job, b, wait=True)
+            for b in todo:
+                if self._wants_pr(job, b):
+                    self.open_pr(job, b, wait=True)
             job.status, job.finished = "done", time.time()
             n = sum(b.status == "verified" for b in job.bugs)
-            self._log(job, f"done: {n}/{len(job.bugs)} fixes verified")
+            waiting = sum(b.status in REVIEWABLE for b in job.bugs)
+            self._log(job, f"done: {n}/{len(job.bugs)} fixes verified"
+                           + (f"; {waiting} finding(s) waiting for your review" if waiting else ""))
         except Cancelled:
             job.status, job.finished = "cancelled", time.time()
             for b in job.bugs:
@@ -414,17 +496,28 @@ class JobRunner:
     # -- discovery ----------------------------------------------------------------------------
     def _discover(self, job: Job, forge: LocalForge) -> list[Bug]:
         cfg, bugs = job.config, []
-        if "tests" in cfg.sources:
+        if cfg.bug_description:
             run = self._run_tests(job)
-            job.baseline = {"passed": len(run.passed), "failed": sorted(run.failed), "returncode": run.returncode,
-                            "timed_out": run.timed_out}
-            self._log(job, f"baseline: {len(run.passed)} passed, {len(run.failed)} failing")
-            if run.timed_out:
-                raise RuntimeError(f"test suite timed out after {cfg.test_timeout}s")
-            if not run.parsed and run.returncode not in (0, 5):
-                raise RuntimeError("could not read test results; is the test command right? Last output:\n"
-                                   + run.output[-1500:])
-            bugs += self._bugs_from_failures(run)
+            if run.timed_out or (not run.parsed and run.returncode not in (0, 5)):
+                why = (f"test suite timed out after {cfg.test_timeout}s" if run.timed_out
+                       else "could not read test results")
+                job.baseline = {"unavailable": why}
+                self._log(job, f"{why}; the fix will not be checked for regressions")
+            else:
+                self._set_baseline(job, run)
+            return [_described_bug(cfg.bug_description)]
+        run = self._run_tests(job)   # always: it is the baseline every fix is checked against
+        if run.timed_out or (not run.parsed and run.returncode not in (0, 5)):
+            why = (f"test suite timed out after {cfg.test_timeout}s" if run.timed_out
+                   else "could not read test results; is the test command right?")
+            if not cfg.analyze and "issues" not in cfg.sources:   # nothing else to go on
+                raise RuntimeError(why + ("" if run.timed_out else " Last output:\n" + run.output[-1500:]))
+            job.baseline = {"unavailable": why}
+            self._log(job, f"{why}; skipping failing-test bugs and regression checks")
+        else:
+            self._set_baseline(job, run)
+            if "tests" in cfg.sources:
+                bugs += self._bugs_from_failures(run)
         if "issues" in cfg.sources:
             if not hasattr(forge, "bug_issues"):
                 self._log(job, "skipping issues: only supported for GitHub repos")
@@ -435,6 +528,150 @@ class JobRunner:
                                     problem_statement=f"{issue['title']}\n\n{issue.get('body') or ''}".strip()))
                 self._log(job, f"{sum(b.source == 'issue' for b in bugs)} open issue(s) labeled bug")
         return bugs
+
+    # -- conventions ----------------------------------------------------------------------------
+    def _profile(self, job: Job, repo: Path) -> None:
+        cfg, slug = job.config, job.repo["slug"]
+        cached = self.profiles.get(slug) or {}
+        user_rules = parse_user_rules(cfg.user_rules) if cfg.user_rules else cached.get("user_rules", [])
+        try:
+            fp = config_fingerprint(repo)
+            fresh = cached.get("fingerprint") != fp
+            if fresh:
+                with self._env(job) as env:
+                    prof, dropped = build_profile(self.policy_factory(cfg.model), env, max(cfg.max_steps, 40),
+                                                  on_step=self._step_logger(job, label="profile step"))
+                prof.update(fingerprint=fp, built_from=job.repo.get("base_sha"), built=time.time(), dropped=dropped)
+            else:
+                prof = cached
+                self._log(job, "using the saved conventions profile (the repo's config files haven't changed)")
+            if prof.get("install"):
+                self._install_tools(job, repo, prof["install"])
+            if fresh:
+                with self._env(job) as env:
+                    prof["checks"], dropped = baseline(env, prof["checks"], min(cfg.test_timeout, 900))
+                prof["dropped"] += dropped
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - conventions help; they must not sink the job
+            self._log(job, f"conventions profile failed ({type(e).__name__}: {e}); continuing without checks")
+            prof = {"checks": [], "rules": [], "error": f"{type(e).__name__}: {e}"}
+            fresh = False
+        prof["user_rules"] = user_rules
+        if "error" not in prof:
+            self.profiles.put(slug, prof)
+        elif cfg.user_rules:   # keep the saved profile; only the user's rules change
+            self.profiles.put(slug, {**cached, "user_rules": user_rules})
+        job.profile = prof
+        checks = ", ".join(f"{c['name']} ({'clean' if c['baseline']['status'] == 'clean' else str(c['baseline']['violations']) + ' existing'})"
+                           for c in prof.get("checks", []))
+        self._log(job, f"conventions: {len(prof.get('checks', []))} check(s){': ' + checks if checks else ''}; "
+                       f"{len(prof.get('rules', []))} rule(s); {len(user_rules)} rule(s) from you")
+        for d in prof.get("dropped", []) if fresh else []:
+            self._log(job, f"dropped {d}")
+
+    def _install_tools(self, job: Job, repo: Path, specs: list[str]) -> None:
+        if self.backend != "docker" or self.build_image is None or not job.image:
+            self._log(job, f"not installing {', '.join(specs)}: only done in the docker sandbox")
+            return
+        self._log(job, f"installing check tools: {', '.join(specs)}")
+        try:
+            job.image = self.build_image(repo, f"repo-fix-env:{job.id}-tools", install_script(specs),
+                                         base_image=job.image)
+        except Exception as e:  # noqa: BLE001 - checks whose tool is missing get dropped by the baseline
+            self._log(job, f"tool install failed: {str(e)[:300]}")
+
+    def _gate(self, job: Job, patch: str) -> dict:
+        checks = job.profile.get("checks") or []
+        files = changed_files(patch)
+        per = [(c, t) for c in checks if (t := targets(c, files))]
+        result = {"passed": True, "files": files, "checks": []}
+        if not per:
+            return result
+        timeout = min(job.config.test_timeout, 600)
+        with self._env(job) as env:
+            before = {c["name"]: run_check(env, c, t, timeout) for c, t in per}
+        with self._env(job) as env:
+            env.apply_patch(patch)
+            after = {c["name"]: run_check(env, c, t, timeout) for c, t in per}
+        for c, t in per:
+            new = compare(c, t, before[c["name"]], after[c["name"]])
+            result["checks"].append({"name": c["name"], "new": new[:50], "n_new": len(new)})
+            result["passed"] &= not new
+        return result
+
+    def _step_logger(self, job: Job, bug: Bug | None = None, label: str = "step"):
+        def on_step(i, step):
+            args = step.action.args or {}
+            detail = args.get("command") or args.get("path") or args.get("pattern") or ""
+            action = f"{step.action.tool} {str(detail)[:120]}".strip()
+            if bug is not None:
+                bug.steps, bug.last_action = i + 1, action
+            self._log(job, f"{label} {i + 1}: {action}", bug)
+            self._check(job)
+        return on_step
+
+    def _analyze(self, job: Job) -> None:
+        cfg = job.config
+        with self._env(job) as env:
+            findings = find_bugs(self.policy_factory(cfg.model), env, test_cmd=cfg.test_cmd,
+                                 known_failing=job.baseline.get("failed", []), max_findings=cfg.max_bugs,
+                                 max_steps=max(cfg.max_steps, 60),
+                                 on_step=self._step_logger(job, label="analysis step"))
+        self._log(job, f"analysis agent reported {len(findings)} possible bug(s)"
+                       + ("; reviewing each" if findings else ""))
+        new = [Bug(id=f"a{i}", title=f["title"], source="analysis", report=bug_report(f),
+                   problem_statement=_fix_task(bug_report(f)), status="reviewing")
+               for i, f in enumerate(findings, 1)]
+        job.bugs += new
+        self.store.save(job)
+        pmap(lambda bf: self._review(job, *bf), list(zip(new, findings)), cfg.workers)
+        self._check(job)
+        high = sum(b.status == "queued" for b in new)
+        self._log(job, f"review: {high} high confidence (fixing now), "
+                       f"{sum(b.status in REVIEWABLE for b in new)} left for you to review")
+
+    def _review(self, job: Job, bug: Bug, finding: dict) -> None:
+        cfg = job.config
+        try:
+            self._check(job)
+            self._log(job, f"reviewer started on: {bug.title}", bug)
+            with self._env(job) as env:
+                v = review_bug(self.policy_factory(cfg.model), env, finding, test_cmd=cfg.test_cmd,
+                               max_steps=cfg.max_steps, on_step=self._step_logger(job, bug, "review step"))
+        except Cancelled:
+            bug.status = "cancelled"
+            raise
+        except Exception as e:  # noqa: BLE001 - an unreviewed finding goes to the user
+            v = {"real": None, "reproduced": False, "confidence": "low",
+                 "reasoning": f"The review failed: {type(e).__name__}: {e}", "repro": ""}
+        bug.review, bug.steps, bug.last_action = v, 0, ""
+        if v["confidence"] == "high":
+            bug.status, bug.auto_pr = "queued", True
+        else:
+            bug.status = "rejected" if v["real"] is False else "needs_review"
+        self._log(job, f"review: {'not a bug' if v['real'] is False else v['confidence'] + ' confidence'}"
+                       f"{', reproduced' if v['reproduced'] else ''}", bug)
+        self.store.save(job)
+
+    def _wants_pr(self, job: Job, bug: Bug) -> bool:
+        if not (job.repo.get("can_open_prs") and bug.patch) or (bug.pr and bug.pr.get("state") in ("open", "opening")):
+            return False
+        if bug.lint and not bug.lint.get("passed", True):
+            return False
+        if bug.status == "verified" and (job.config.auto_pr or bug.auto_pr):
+            return True
+        return bug.auto_pr and bug.status == "unverified" and not bug.verification.get("skipped")
+
+    def _fix_approved(self, job: Job, bug: Bug) -> None:
+        self._fix(job, bug)
+        if self._wants_pr(job, bug):
+            self.open_pr(job, bug, wait=True)
+
+    def _set_baseline(self, job: Job, run: TestRun) -> None:
+        job.baseline = {"passed": len(run.passed), "failed": sorted(run.failed), "returncode": run.returncode,
+                        "timed_out": run.timed_out}
+        self._log(job, f"baseline: {len(run.passed)} passed, {len(run.failed)} failing")
 
     def _bugs_from_failures(self, run: TestRun) -> list[Bug]:
         sections = failure_sections(run.output)
@@ -462,23 +699,19 @@ class JobRunner:
             self._log(job, f"agent started on: {bug.title}", bug)
             self.store.save(job)
 
-            def on_step(i, step):
-                bug.steps = i + 1
-                args = step.action.args or {}
-                detail = args.get("command") or args.get("path") or args.get("pattern") or ""
-                bug.last_action = f"{step.action.tool} {str(detail)[:120]}".strip()
-                self._log(job, f"step {i + 1}: {bug.last_action}", bug)
-                self._check(job)
-
+            conv = conventions_text(job.profile)
+            task = bug.problem_statement + (f"\n\n{conv}" if conv else "")
             with self._env(job) as env:
-                res = run_agent(self.policy_factory(cfg.model), env, bug.problem_statement, cfg.test_cmd,
-                                cfg.max_steps, on_step=on_step)
+                res = run_agent(self.policy_factory(cfg.model), env, task, cfg.test_cmd,
+                                cfg.max_steps, on_step=self._step_logger(job, bug))
             bug.patch = res.patch
             bug.summary = next((s.thought for s in reversed(res.trajectory) if s.thought), "")[:2000]
             if not res.patch.strip():
                 bug.status = "no_fix"
                 self._log(job, "agent finished without changing source code", bug)
                 return
+            if job.profile.get("checks"):
+                self._check_conventions(job, bug, task)
             bug.status = "verifying"
             self._log(job, f"verifying patch ({res.patch.count(chr(10))} diff lines)", bug)
             self.store.save(job)
@@ -501,7 +734,34 @@ class JobRunner:
         finally:
             self.store.save(job)
 
+    def _check_conventions(self, job: Job, bug: Bug, task: str) -> None:
+        """Gate the patch on the repo's checks; one retry with the violations if it adds any."""
+        cfg = job.config
+        bug.status = "checking"
+        self._log(job, "running the repo's checks on the changed files", bug)
+        self.store.save(job)
+        gate = self._gate(job, bug.patch)
+        if not gate["passed"]:
+            n = sum(c["n_new"] for c in gate["checks"])
+            self._log(job, f"fix adds {n} check violation(s); asking the agent to clean them up", bug)
+            bug.status = "fixing"
+            with self._env(job) as env:
+                env.apply_patch(bug.patch)
+                res = run_agent(self.policy_factory(cfg.model), env,
+                                task + "\n\n" + lint_feedback(gate, job.profile["checks"]), cfg.test_cmd,
+                                min(cfg.max_steps, 20), on_step=self._step_logger(job, bug, "cleanup step"))
+            if res.patch.strip():
+                bug.patch = res.patch
+            bug.status = "checking"
+            gate = {**self._gate(job, bug.patch), "retried": True}
+        bug.lint = gate
+        n = sum(c["n_new"] for c in gate["checks"])
+        self._log(job, "checks: no new violations" if gate["passed"]
+                       else f"checks: {n} new violation(s) remain; no automatic PR", bug)
+
     def _verify(self, job: Job, bug: Bug) -> dict:
+        if "unavailable" in job.baseline:
+            return {"targets": {}, "targets_pass": None, "new_failures": [], "skipped": job.baseline["unavailable"]}
         full = self._run_tests(job, patch=bug.patch)
         before_failed = set(job.baseline.get("failed", []))
 
@@ -553,8 +813,22 @@ def _has_identity(repo: Path) -> bool:
     return bool(r.stdout.strip())
 
 
+def _described_bug(description: str) -> Bug:
+    first = next((ln.strip().lstrip("#").strip() for ln in description.splitlines() if ln.strip()), "")
+    title = first if len(first) <= 100 else first[:99].rstrip() + "…"
+    return Bug(id="d1", title=f"Fix: {title}", source="described", report=description,
+               problem_statement=_fix_task(description))
+
+
+def _fix_task(report: str) -> str:
+    return (f"{report}\n\nFind and fix the underlying bug in the source code. Reproduce it first if you "
+            f"can, and do not modify, skip or delete existing tests.")
+
+
 def _pr_title(bug: Bug) -> str:
-    return bug.title if bug.source == "tests" else f"Fix #{bug.issue_number}: {bug.title}"
+    if bug.source == "issue":
+        return f"Fix #{bug.issue_number}: {bug.title}"
+    return f"Fix: {bug.title}" if bug.source == "analysis" else bug.title
 
 
 def _commit_message(bug: Bug) -> str:
@@ -567,6 +841,16 @@ def _pr_body(job: Job, bug: Bug) -> str:
     lines = ["## Summary", "", bug.summary or "Automated fix.", ""]
     if bug.issue_number:
         lines += [f"Fixes #{bug.issue_number}", ""]
+    if bug.report:
+        who = "Found by the analysis agent." if bug.source == "analysis" else "Reported by the user."
+        lines += ["## Bug report", "", who, ""] + ["> " + ln for ln in bug.report.splitlines()] + [""]
+    if bug.review:
+        r = bug.review
+        verdict = "high confidence" if r.get("confidence") == "high" else "low confidence; the user chose to fix it"
+        lines += ["## Review", "", f"Reviewer agent: {verdict}. "
+                  + ("It reproduced the bug." if r.get("reproduced") else "It did not reproduce the bug."), ""]
+        if r.get("reasoning"):
+            lines += [r["reasoning"], ""]
     lines += ["## Verification", ""]
     if bug.tests:
         lines += ["Previously failing tests:", ""] + [
@@ -574,6 +858,17 @@ def _pr_body(job: Job, bug: Bug) -> str:
     else:
         lines += ["No failing test reproduces this issue, so the fix is **not verified by a test**. "
                   "Please review carefully.", ""]
+    if bug.lint.get("checks"):
+        names = ", ".join(c["name"] for c in bug.lint["checks"])
+        if bug.lint["passed"]:
+            lines += [f"Repository checks ({names}): no new violations in the changed files.", ""]
+        else:
+            lines += [f"Repository checks ({names}): **new violations in the changed files**:", ""] + [
+                f"- `{x}`" for c in bug.lint["checks"] for x in c["new"][:10]] + [""]
+    if v.get("skipped"):
+        return "\n".join(lines + [f"The test suite could not be run ({v['skipped']}), so the fix was "
+                                  f"**not checked for regressions**.", "", "---",
+                                  f"Generated by repo-fix-agent ({job.config.model}). Review before merging."])
     lines += [f"Full suite after the fix: {v.get('passed', '?')} passed, {v.get('failed', '?')} failed "
               f"(before: {job.baseline.get('passed', '?')} passed, {len(job.baseline.get('failed', []))} failed); "
               f"new failures: {len(v.get('new_failures', []))}.", "",

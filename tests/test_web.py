@@ -11,7 +11,9 @@ import pytest
 
 from repo_fix_agent.policies import ScriptedPolicy
 from repo_fix_agent.schema import Action
+from repo_fix_agent.web import analysis as A
 from repo_fix_agent.web import forge as F
+from repo_fix_agent.web import profile as P
 from repo_fix_agent.web import jobs as J
 from repo_fix_agent.web.server import serve
 
@@ -74,8 +76,10 @@ def test_pytest_cmd_quotes_ids():
 
 
 def test_job_config_clamps():
-    c = J.JobConfig.from_dict({"repo_url": "x", "max_bugs": 999, "workers": 0, "sources": ["bogus"], "branch": ""})
+    c = J.JobConfig.from_dict({"repo_url": "x", "max_bugs": 999, "workers": 0, "sources": ["bogus"], "branch": "",
+                               "analyze": False})
     assert (c.max_bugs, c.workers, c.sources, c.branch) == (50, 1, ["tests"], None)
+    assert J.JobConfig.from_dict({"repo_url": "x", "sources": []}).sources == []   # analysis only
 
 
 # ---- full pipeline on a local remote ---------------------------------------------------------
@@ -205,6 +209,266 @@ def test_clean_repo_reports_no_bugs(tmp_path, remote):
     assert job.status == "done" and job.bugs == [] and "no bugs found" in job.events[-1]["msg"]
 
 
+DESCRIPTION = "shout() lowercases its input\n\ncalc.text.shout('hi') returns 'hi!' instead of 'HI!' (see test_text.py)."
+
+
+def test_described_bug_is_the_only_bug(tmp_path, remote):
+    runner = _runner(tmp_path)
+    job = runner.submit(J.JobConfig.from_dict({"repo_url": str(remote), "bug_description": "  " + DESCRIPTION + "\n"}))
+    _wait(job)
+    assert job.status == "done", job.error
+    assert job.baseline["passed"] == 1 and len(job.baseline["failed"]) == 2   # baseline still measured
+    [bug] = job.bugs                                                           # failing tests not turned into bugs
+    assert (bug.source, bug.title, bug.tests) == ("described", "Fix: shout() lowercases its input", [])
+    assert bug.problem_statement.startswith(DESCRIPTION)
+    assert bug.status == "unverified" and bug.verification["new_failures"] == [], bug.error
+    runner.open_pr(job, bug, wait=True)
+    pr = RecordingForge.opened[0]
+    assert pr["title"] == bug.title and "## Bug report" in pr["body"] and "> shout() lowercases" in pr["body"]
+
+
+def test_described_bug_without_runnable_suite(tmp_path, remote):
+    runner = _runner(tmp_path)
+    job = runner.submit(J.JobConfig(repo_url=str(remote), bug_description=DESCRIPTION, test_cmd="false"))
+    _wait(job)
+    assert job.status == "done", job.error
+    assert "unavailable" in job.baseline
+    [bug] = job.bugs
+    assert bug.status == "unverified" and bug.verification["skipped"]
+    assert "not checked for regressions" in J._pr_body(job, bug)
+
+
+def test_bug_description_validation():
+    assert J.JobConfig.from_dict({"repo_url": "x", "bug_description": "   "}).bug_description is None
+    with pytest.raises(ValueError, match="too long"):
+        J.JobConfig.from_dict({"repo_url": "x", "bug_description": "a" * (J.MAX_DESCRIPTION + 1)})
+
+
+FINDINGS = [
+    {"title": "add() is off by one", "description": "add(2, 2) returns 5 (see test_ops.py).",
+     "location": "calc/ops.py:add", "evidence": "python -c ... -> 5"},
+    {"title": "shout() lowercases", "description": "shout('hi') returns 'hi!' (see test_text.py).",
+     "location": "calc/text.py:shout"},
+    {"title": "sub() argument order", "description": "sub might swap its arguments."},
+    {"title": "", "description": "malformed: no title"},
+]
+VERDICTS = {
+    "add() is off by one": {"real": True, "reproduced": True, "confidence": "high", "reasoning": "ran it"},
+    "shout() lowercases": {"real": True, "reproduced": False, "confidence": "low", "reasoning": "unsure"},
+    "sub() argument order": {"real": False, "reproduced": False, "confidence": "high", "reasoning": "sub is fine"},
+}
+
+
+class RolePolicy(FixingPolicy):
+    """Analyst writes FINDINGS, reviewer writes the matching VERDICT, fixer behaves like FixingPolicy."""
+    def reset(self, system, task):
+        if system == A.ANALYST_PROMPT:
+            self._steps, self._i = [("report", Action("create_file", {
+                "path": A.FINDINGS_FILE, "content": json.dumps(FINDINGS)}))], 0
+        elif system == A.REVIEWER_PROMPT:
+            verdict = next(v for t, v in VERDICTS.items() if f"Title: {t}" in task)
+            self._steps, self._i = [("verdict", Action("create_file", {
+                "path": A.REVIEW_FILE, "content": json.dumps(verdict)}))], 0
+        else:
+            super().reset(system, task)
+
+
+def _analysis_runner(tmp_path, sabotage=()):
+    RecordingForge.opened = []
+    return J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local",
+                       policy_factory=lambda model: RolePolicy(sabotage),
+                       forge_factory=lambda ref, wd: RecordingForge(ref, wd))
+
+
+def test_analysis_reviews_fixes_high_confidence_and_waits_on_the_rest(tmp_path, remote):
+    runner = _analysis_runner(tmp_path)
+    # sources=["issues"] (unsupported locally): only the analysis agent produces bugs
+    job = runner.submit(J.JobConfig(repo_url=str(remote), sources=["issues"]))
+    _wait(job)
+    assert job.status == "done", job.error
+    assert len(job.baseline["failed"]) == 2                     # baseline measured even without "tests"
+    by = {b.title: b for b in job.bugs}
+    assert set(by) == set(VERDICTS) and all(b.source == "analysis" for b in job.bugs)   # malformed one dropped
+
+    high = by["add() is off by one"]
+    assert high.status == "unverified" and high.review["reproduced"] and high.patch
+    assert high.pr["state"] == "open"                           # fixed and PR'd without asking
+    body = RecordingForge.opened[0]["body"]
+    assert RecordingForge.opened[0]["title"] == "Fix: add() is off by one"
+    assert "Found by the analysis agent" in body and "Location: calc/ops.py:add" in body and "high confidence" in body
+
+    low, rejected = by["shout() lowercases"], by["sub() argument order"]
+    assert (low.status, low.patch, low.pr) == ("needs_review", "", None)
+    assert rejected.status == "rejected" and rejected.review["real"] is False
+    assert len(RecordingForge.opened) == 1
+    assert "2 finding(s) waiting for your review" in job.events[-1]["msg"]
+
+    runner.approve(job, low, wait=True)
+    assert low.status == "unverified" and low.pr["state"] == "open", (low.status, low.error, low.pr)
+    assert "the user chose to fix it" in RecordingForge.opened[1]["body"]
+    runner.dismiss(job, rejected)
+    assert rejected.status == "dismissed"
+    with pytest.raises(ValueError):
+        runner.approve(job, rejected)
+
+
+def test_high_confidence_fix_that_breaks_a_test_gets_no_pr(tmp_path, remote):
+    runner = _analysis_runner(tmp_path, sabotage={"test_ops.py"})
+    job = runner.submit(J.JobConfig(repo_url=str(remote), sources=["issues"]))
+    _wait(job)
+    high = next(b for b in job.bugs if b.title == "add() is off by one")
+    assert high.status == "regressed" and high.pr is None
+    assert RecordingForge.opened == []
+
+
+def test_unreviewed_findings_go_to_the_user_after_restart(tmp_path, remote):
+    store = J.JobStore(tmp_path / "jobs")
+    job = store.create(J.JobConfig(repo_url=str(remote)))
+    job.status = "analyzing"
+    job.bugs = [J.Bug(id="a1", title="t", source="analysis", problem_statement="p", status="reviewing")]
+    store.save(job)
+    reloaded = J.JobStore(tmp_path / "jobs").get(job.id)
+    assert reloaded.status == "failed" and reloaded.bugs[0].status == "needs_review"
+
+
+LINT_PY = """import pathlib, sys
+rc = 0
+for arg in sys.argv[1:]:
+    files = [arg] if arg != "." else [str(p) for p in pathlib.Path(".").rglob("*.py")
+                                     if ".git" not in p.parts and p.name != "lint.py" and not p.name.startswith("scratch_")]
+    for f in files:
+        for i, line in enumerate(open(f), 1):
+            if "TODO" in line:
+                print(f"{f}:{i}:1: X001 TODO left in code")
+                rc = 1
+sys.exit(rc)
+"""
+PROFILE = {
+    "checks": [{"name": "todo-lint", "kind": "lint", "command": "python lint.py {files}", "source": "Makefile"},
+               {"name": "missing-tool", "command": "no-such-linter {files}"},
+               {"name": "no-placeholder", "command": "python lint.py ."}],
+    "install": ["ruff==0.6.9", "x; rm -rf /"],
+    "rules": ["Keep functions small"],
+    "sources": ["Makefile"],
+}
+
+
+def make_lint_remote(tmp_path):
+    """make_remote plus a TODO linter and one pre-existing violation in calc/text.py."""
+    bare = make_remote(tmp_path)
+    work = tmp_path / "lintwork"
+    subprocess.run(["git", "clone", "-q", str(bare), str(work)], check=True)
+    (work / "lint.py").write_text(LINT_PY)
+    (work / "Makefile").write_text("lint:\n\tpython lint.py .\n")
+    (work / "calc" / "text.py").write_text("# TODO tidy this module\ndef shout(s):\n    return s.lower() + '!'\n")
+    subprocess.run(G + ["add", "-A"], cwd=work, check=True)
+    subprocess.run(G + ["commit", "-qm", "lint"], cwd=work, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+    return bare
+
+
+class LintPolicy(FixingPolicy):
+    """Profile agent writes PROFILE; the ops fix leaves a TODO (a new violation); the cleanup
+    episode removes it unless `stubborn`."""
+    tasks = []
+
+    def __init__(self, stubborn=False):
+        super().__init__()
+        self.stubborn = stubborn
+
+    def reset(self, system, task):
+        LintPolicy.tasks.append(task)
+        if system == P.PROFILE_PROMPT:
+            self._steps, self._i = [("profile", Action("create_file", {
+                "path": P.PROFILE_FILE, "content": json.dumps(PROFILE)}))], 0
+            return
+        if "adds these new violations" in task:
+            self._steps = [] if self.stubborn else [("clean", Action("str_replace", {
+                "path": "calc/ops.py", "old_str": "  # TODO check", "new_str": ""}))]
+            self._i = 0
+            return
+        super().reset(system, task)
+        self._steps = [(t, Action(a.tool, {**a.args, "new_str": a.args["new_str"] + "  # TODO check"}))
+                       if a.tool == "str_replace" and a.args.get("path") == "calc/ops.py" else (t, a)
+                       for t, a in self._steps]
+
+
+def _lint_runner(tmp_path, stubborn=False):
+    RecordingForge.opened, LintPolicy.tasks = [], []
+    return J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local",
+                       policy_factory=lambda model: LintPolicy(stubborn),
+                       forge_factory=lambda ref, wd: RecordingForge(ref, wd))
+
+
+def test_profile_baseline_and_gate_with_cleanup_retry(tmp_path):
+    remote = make_lint_remote(tmp_path)
+    runner = _lint_runner(tmp_path)
+    job = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False, auto_pr=True,
+                                    user_rules="- Never use print for logging\n\n* Keep PRs small"))
+    _wait(job)
+    assert job.status == "done", job.error
+    prof = job.profile
+    assert [c["name"] for c in prof["checks"]] == ["todo-lint"]          # broken + placeholder-less dropped
+    assert prof["checks"][0]["baseline"] == {**prof["checks"][0]["baseline"], "status": "violations", "violations": 1}
+    assert prof["install"] == ["ruff==0.6.9"] and any("rm -rf" in d for d in prof["dropped"])
+    assert any("missing-tool: does not run" in d for d in prof["dropped"])
+    assert prof["user_rules"] == ["Never use print for logging", "Keep PRs small"]
+
+    fixer_task = next(t for t in LintPolicy.tasks if "test_ops.py" in t and "adds these" not in t)
+    assert "Never use print for logging" in fixer_task and "Keep functions small" in fixer_task
+    assert "`python lint.py {files}`" in fixer_task
+
+    by = {b.tests[0].split("::")[0]: b for b in job.bugs}
+    ops, text = by["tests/test_ops.py"], by["tests/test_text.py"]
+    assert ops.lint["passed"] and ops.lint["retried"] and "TODO" not in ops.patch     # cleaned up on retry
+    assert any("X001" in t for t in LintPolicy.tasks if "adds these new violations" in t)
+    assert text.lint["passed"] and "retried" not in text.lint     # the existing TODO in text.py isn't blamed
+    assert ops.status == text.status == "verified"
+    assert len(RecordingForge.opened) == 2
+    assert "no new violations in the changed files" in RecordingForge.opened[0]["body"]
+
+
+def test_gate_blocks_auto_pr_when_violations_remain(tmp_path):
+    remote = make_lint_remote(tmp_path)
+    runner = _lint_runner(tmp_path, stubborn=True)
+    job = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False, auto_pr=True))
+    _wait(job)
+    ops = next(b for b in job.bugs if b.tests[0].startswith("tests/test_ops.py"))
+    assert ops.status == "verified" and not ops.lint["passed"] and ops.lint["retried"]
+    assert ops.lint["checks"][0]["new"] == ["calc/ops.py:2:1: X001 TODO left in code"]
+    assert ops.pr is None and [o["title"] for o in RecordingForge.opened] == [
+        b.title for b in job.bugs if b is not ops]
+    assert "**new violations in the changed files**" in J._pr_body(job, ops)
+
+
+def test_profile_is_cached_per_repo_with_user_rules(tmp_path):
+    remote = make_lint_remote(tmp_path)
+    runner = _lint_runner(tmp_path)
+    first = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False, user_rules="Use type hints"))
+    _wait(first)
+    LintPolicy.tasks = []
+    second = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
+    _wait(second)
+    assert any("using the saved conventions profile" in e["msg"] for e in second.events)
+    assert not any(t.startswith("Build the conventions profile") for t in LintPolicy.tasks)   # no agent rerun
+    assert second.profile["user_rules"] == ["Use type hints"]
+    assert [c["name"] for c in second.profile["checks"]] == ["todo-lint"]
+
+
+def test_compare_ignores_line_shifts_and_handles_per_file_tools():
+    check = {"name": "x"}
+    before = {"a.py": (1, "a.py:3:1: E1 bad\na.py:9:5: E2 worse")}
+    after = {"a.py": (1, "a.py:5:1: E1 bad\na.py:11:5: E2 worse\na.py:12:1: E1 bad")}
+    # one more E1; shifted lines are ignored, and since either E1 could be the new one, both are named
+    assert P.compare(check, ["a.py"], before, after) == ["a.py: E1 bad (1 more than before; now at lines 5, 12)"]
+    assert P.compare(check, ["new.py"], {}, {"new.py": (1, "would reformat new.py")}) == [
+        "new.py: x fails: would reformat new.py"]
+    assert P.compare(check, ["a.py"], {"a.py": (1, "would reformat a.py")}, {"a.py": (1, "would reformat a.py")}) == []
+    assert P.compare(check, ["a.py"], {}, {"a.py": (127, "bash: ruff: command not found")}) == []
+    assert P.changed_files("--- a/x.py\n+++ b/x.py\n--- a/y.py\n+++ /dev/null\n") == ["x.py"]
+    assert P.parse_user_rules("- a\n\n * b \n") == ["a", "b"]
+
+
 def test_bad_model_fails_fast(tmp_path, remote):
     def boom(model):
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
@@ -328,3 +592,13 @@ def test_credentials_checked_before_cloning(monkeypatch):
     monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="FIREWORKS_API_KEY"):
         J.check_model_credentials("student")   # hosted student needs its key
+
+
+def test_http_profile_rules(server):
+    base, runner = server
+    assert _req(f"{base}/api/profiles/acme/widgets")[0] == 404
+    code, body, _ = _req(f"{base}/api/profiles/acme/widgets/rules", "POST", {"rules": "- Use logging\nNo prints"})
+    assert code == 200 and json.loads(body)["user_rules"] == ["Use logging", "No prints"]
+    code, body, _ = _req(f"{base}/api/profiles/acme/widgets")
+    assert code == 200 and json.loads(body)["user_rules"] == ["Use logging", "No prints"]
+    assert runner.profiles.get("acme/widgets")["user_rules"] == ["Use logging", "No prints"]

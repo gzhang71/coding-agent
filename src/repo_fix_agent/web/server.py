@@ -10,11 +10,16 @@ API
   GET  /api/config                         models, backend, GitHub auth available
   GET  /api/jobs                           job summaries
   POST /api/jobs            {repo_url,...} start a job (JobConfig fields)
+                                           bug_description: fix only that bug
   GET  /api/jobs/<id>?since=<seq>          job state + events after seq
   POST /api/jobs/<id>/cancel
   POST /api/jobs/<id>/bugs/<bug>/pr        open a PR for one fix
   POST /api/jobs/<id>/prs                  open PRs for every verified fix
+  POST /api/jobs/<id>/bugs/<bug>/approve   fix a finding left for review, then open its PR
+  POST /api/jobs/<id>/bugs/<bug>/dismiss   drop a finding left for review
   GET  /api/jobs/<id>/bugs/<bug>/patch     the fix as a .patch file
+  GET  /api/profiles/<owner/repo>          a repo's conventions profile (checks, rules, your rules)
+  POST /api/profiles/<owner/repo>/rules    {rules: "one per line"} replace your rules for the repo
 """
 from __future__ import annotations
 
@@ -28,7 +33,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .forge import github_token
-from .jobs import DEFAULT_TEST_CMD, JobConfig, JobRunner, JobStore
+from .jobs import DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
+from .profile import parse_user_rules
 
 STATIC = Path(__file__).parent / "static"
 MODELS = [("claude-opus-5-5", "Claude Opus 5.5 (teacher)"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -99,6 +105,10 @@ def make_handler(runner: JobRunner):
                     return self._err(404, "no such job")
                 since = int(parse_qs(u.query).get("since", ["0"])[0] or 0)
                 return self._json(job.to_dict(since=since))
+            m = re.fullmatch(r"/api/profiles/([\w.\-/]+)", path)
+            if m:
+                prof = runner.profiles.get(m.group(1))
+                return self._json(prof) if prof is not None else self._err(404, "no profile for this repo yet")
             m = re.fullmatch(r"/api/jobs/([\w-]+)/bugs/([\w-]+)/patch", path)
             if m:
                 job, bug = self._job_bug(m.group(1), m.group(2))
@@ -124,6 +134,15 @@ def make_handler(runner: JobRunner):
                 except (ValueError, TypeError) as e:
                     return self._err(400, str(e))
                 return self._json(job.to_dict(), 201)
+            m = re.fullmatch(r"/api/profiles/([\w.\-/]+)/rules", path)
+            if m:
+                text = str(body.get("rules") or "")
+                if len(text) > MAX_DESCRIPTION:
+                    return self._err(400, "rules are too long")
+                prof = runner.profiles.get(m.group(1)) or {}
+                prof["user_rules"] = parse_user_rules(text)
+                runner.profiles.put(m.group(1), prof)
+                return self._json(prof)
             m = re.fullmatch(r"/api/jobs/([\w-]+)/cancel", path)
             if m:
                 job, _ = self._job_bug(m.group(1))
@@ -140,6 +159,16 @@ def make_handler(runner: JobRunner):
                     return self._err(400, "this repo is not on GitHub; download the patch instead")
                 try:
                     runner.open_pr(job, bug)
+                except ValueError as e:
+                    return self._err(400, str(e))
+                return self._json({"ok": True}, 202)
+            m = re.fullmatch(r"/api/jobs/([\w-]+)/bugs/([\w-]+)/(approve|dismiss)", path)
+            if m:
+                job, bug = self._job_bug(m.group(1), m.group(2))
+                if bug is None:
+                    return self._err(404, "no such bug")
+                try:
+                    (runner.approve if m.group(3) == "approve" else runner.dismiss)(job, bug)
                 except ValueError as e:
                     return self._err(400, str(e))
                 return self._json({"ok": True}, 202)

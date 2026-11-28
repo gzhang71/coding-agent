@@ -5,7 +5,39 @@ Every attempt so far, newest first. Each entry says what was tried, what was **m
 Accuracy is "resolved" on the 100 seed demos unless stated; per-instance results are in
 `runs/` (gitignored), and the analysis is in `docs/BASELINE.md`.
 
+## [Unreleased]: web app (`repo-fix serve`)
+
+**Implemented 2026-11-28** (tested offline with scripted agents; the new agents haven't run
+against a paid model yet):
+- **Describe a bug:** an optional box on the new-run form; the job fixes only that bug, with the
+  suite still run first as a regression baseline. Fixes are marked "unverified" (no target test).
+- **Analysis + review agents** (`web/analysis.py`), on when no bug is described: an analyst writes
+  bug reports the tests miss; a reviewer tries to reproduce each and rates it high/low confidence.
+  High-confidence fixes get a PR automatically if they break no test; the rest wait for the user
+  (Approve & fix / Dismiss; `POST .../bugs/<bug>/approve|dismiss`).
+- **Conventions profile + gate** (`web/profile.py`): a profile agent records the repo's lint /
+  format / type checks (tools pinned and installed into the sandbox image), a baseline of existing
+  violations, and written rules; user rules are saved per repo and take precedence. A fix that
+  adds violations in the files it changes gets one cleanup try, then no automatic PR. Checked in
+  real Docker with ruff 0.6.9: existing violations are not blamed when lines shift; new lint and
+  format violations are caught; a missing tool is dropped.
+- The suite now always runs first (issues-only runs had no baseline, so every already-failing test
+  counted as a regression). `pyyaml` added to the core dependencies (the student config needs it).
+- Form field renamed "Repository URL/Path": local folders work, PRs need GitHub.
+
 ## [Unreleased]: student improvements
+
+**Measured 2026-11-23, best-of-3** (`20261123-161548-23c3ad`): sampling 3 candidates and picking
+one with the execution reranker resolves **91/100**, vs 86.7% mean pass@1, the largest gain so
+far. A correct candidate existed for 98; the 7-point selection loss is wrong patches that pass
+the visible suite and every pooled repro check (3 of them won on agreement).
+
+**Measured 2026-11-23, 40 vs 50 steps with 3 samples** (`20261123-150041-fa6d6b`,
+`20261123-150048-795e40`): mean pass@1 87.3% vs 86.7%, pass@3 96% for both. Paired difference
+−0.5 pts, 95% CI [−4.3, +3.3]: no measurable effect. 50 steps halves step-limit hits (19 → 10) and
+solves 14 samples after step 40; it stays the default. About 20 instances flip between samples, so
+single-sample runs carry ±3 points of noise. The 9-point gap between pass@1 and pass@3 is the
+largest headroom found so far.
 
 **Measured 2026-11-23, v5** (`20261123-143114-69deb5`): with a **50-step budget** the student
 scored 85/100, vs 88 for v3. Three of the four newly failed instances never reached step 40.
@@ -273,7 +305,7 @@ DPO is the separate, offline preference step.
   - Every "regression" passed the visible suite. The hidden tests caught edge cases the repo's
     own tests don't cover.
   - Repro scripts were written in only 40% of failed episodes.
-- **Limitation:** the seed set is too easy (expected about 30% vs 60%) and is not a reliable
+- **Limitation:** the seed set is too easy (both models near the ceiling) and is not a reliable
   decision benchmark yet.
 
 ### Student model choice

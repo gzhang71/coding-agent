@@ -161,16 +161,28 @@ python -m pytest -q                     # 460 tests, offline (no API calls)
 
 ```bash
 repo-fix fix --repo ../some-repo --issue-file issue.md --test-cmd "python -m pytest -q" [--apply]
-repo-fix serve        # web UI: paste a repo URL -> verified fixes -> one PR per fix
+repo-fix serve        # web UI: repo URL (+ optional bug description) -> fixes -> one PR per fix
 ```
 
 For `serve`:
 1. **Clone:** it uses your `gh` login (or `GITHUB_TOKEN`).
 2. **Environment:** it installs dependencies once, with network access, into a sandbox image.
-3. **Find bugs:** it groups failing tests (and optionally issues labeled `bug`) into bugs.
-4. **Fix and verify:** it fixes each bug in an offline container. A fix counts only if its tests
-   now pass and nothing that passed before breaks.
-5. **Open PRs:** it opens a PR per fix after you review it, or automatically for verified fixes.
+3. **Learn conventions:** a profile agent reads the repo's lint, format and type-check configs, CI
+   workflows and contributing docs. It records the checks (tools pinned and installed into the
+   sandbox image), a baseline of existing violations, and written rules. Your own rules (Advanced →
+   "Your rules for this repo") are saved per repo and take precedence. The profile is cached until
+   the repo's config files change.
+4. **Find bugs:** if you describe a bug, it fixes only that one. Otherwise:
+   * failing tests are grouped into bugs (and, optionally, issues labeled `bug` are added);
+   * an **analysis agent** reads the code for bugs the tests miss, and a **reviewer agent** checks
+     each finding, reproducing it when it can, and rates it high or low confidence;
+   * high-confidence findings are fixed and get a PR automatically if the fix breaks no test;
+     low-confidence ones wait in the dashboard until you approve (then fixed and PR'd) or dismiss.
+5. **Fix and verify:** it fixes each bug in an offline container, with the conventions in its task.
+   A fix counts only if its tests now pass and nothing that passed before breaks. The repo's checks
+   then run on the changed files before and after the fix: if it adds violations, the agent gets
+   one cleanup try, and if they remain the fix gets no automatic PR.
+6. **Open PRs:** it opens a PR per fix after you review it, or automatically for verified fixes.
    If your token can't push to the repo, it pushes to a fork.
 
 The server listens on localhost only. Anyone who can reach it can push with your credentials.
