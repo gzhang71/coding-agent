@@ -334,6 +334,7 @@ class JobRunner:
         self.policy_factory = policy_factory or _default_policy_factory
         self.check_credentials = check_model_credentials if policy_factory is None else (lambda model: None)
         self.forge_factory = forge_factory or make_forge
+        self.image_cache = build_image is None and backend == "docker"   # reuse images across runs
         if build_image is None and backend == "docker":
             from .envsetup import build_env_image as build_image
         self.build_image = build_image
@@ -466,8 +467,7 @@ class JobRunner:
 
             if self.backend == "docker" and self.build_image is not None:
                 self._stage(job, "setup", "installing dependencies into a sandbox image (network on, one time)")
-                job.image = self.build_image(repo, f"repo-fix-env:{job.id}", cfg.setup_cmd)
-                self._log(job, f"environment image {job.image} ready")
+                self._env_image(job, repo)
 
             if cfg.profile:
                 self._stage(job, "profiling", "learning the repo's lint, format and type checks")
@@ -596,12 +596,29 @@ class JobRunner:
         for d in prof.get("dropped", []) if fresh else []:
             self._log(job, f"dropped {d}")
 
+    def _env_image(self, job, repo: Path) -> None:
+        """The job's sandbox image: reused from an earlier run with the same dependencies when cached."""
+        if self.image_cache:
+            from .envsetup import cached_env_image
+            job.image, reused = cached_env_image(repo, job.config.setup_cmd)
+            self._log(job, f"environment image {job.image} " + ("reused (same dependencies as an earlier run)"
+                                                                 if reused else "built and cached"))
+        else:
+            job.image = self.build_image(repo, f"repo-fix-env:{job.id}", job.config.setup_cmd)
+            self._log(job, f"environment image {job.image} ready")
+
     def _install_tools(self, job: Job, repo: Path, specs: list[str]) -> None:
         if self.backend != "docker" or self.build_image is None or not job.image:
             self._log(job, f"not installing {', '.join(specs)}: only done in the docker sandbox")
             return
         self._log(job, f"installing check tools: {', '.join(specs)}")
         try:
+            if self.image_cache:
+                from .envsetup import cached_tools_image
+                job.image, reused = cached_tools_image(repo, job.image, install_script(specs))
+                if reused:
+                    self._log(job, "check tools reused from the image cache")
+                return
             job.image = self.build_image(repo, f"repo-fix-env:{job.id}-tools", install_script(specs),
                                          base_image=job.image)
         except Exception as e:  # noqa: BLE001 - checks whose tool is missing get dropped by the baseline

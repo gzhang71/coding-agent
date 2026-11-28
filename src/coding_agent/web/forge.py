@@ -47,6 +47,8 @@ def parse_repo_url(url: str) -> RepoRef:
         return RepoRef(f"https://github.com/{m['owner']}/{m['repo']}.git", m["owner"], m["repo"])
     if not (url.startswith(("https://", "http://", "git@", "ssh://", "file://")) or os.path.isdir(url)):
         raise ValueError(f"not a git URL: {url!r}")
+    if os.path.isdir(url):
+        url = os.path.abspath(url)   # git runs from other directories: a relative path would break
     return RepoRef(url)
 
 
@@ -195,6 +197,39 @@ class GitHubForge(LocalForge):
     def post_review(self, number: int, commit_id: str, body: str, event: str, comments: list[dict]) -> dict:
         return self.api("POST", f"/repos/{self.ref.owner}/{self.ref.name}/pulls/{number}/reviews",
                         {"commit_id": commit_id, "body": body, "event": event, "comments": comments})
+
+    def pr_discussion(self, number: int, limit: int = 40) -> list[dict]:
+        """The PR's conversation and earlier inline review comments, oldest first:
+        [{"author", "body", "path"?, "line"?, "at"}]."""
+        o, n = self.ref.owner, self.ref.name
+        issue = self.api("GET", f"/repos/{o}/{n}/issues/{number}/comments?per_page=100")
+        inline = self.api("GET", f"/repos/{o}/{n}/pulls/{number}/comments?per_page=100")
+        out = [{"author": (c.get("user") or {}).get("login", "?"), "body": c.get("body") or "", "at": c.get("created_at", "")}
+               for c in issue]
+        out += [{"author": (c.get("user") or {}).get("login", "?"), "body": c.get("body") or "", "at": c.get("created_at", ""),
+                 "path": c.get("path"), "line": c.get("line") or c.get("original_line")} for c in inline]
+        return sorted(out, key=lambda c: c["at"])[-limit:]
+
+    def issue(self, number: int) -> dict:
+        return self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/issues/{number}")
+
+    def review_requests(self, limit: int = 30) -> list[str]:
+        """URLs of open PRs that request your review."""
+        res = self.api("GET", f"/search/issues?q=is%3Aopen+is%3Apr+review-requested%3A%40me&per_page={min(limit, 100)}")
+        return [i["html_url"] for i in res.get("items", []) if "/pull/" in i.get("html_url", "")]
+
+    def review_threads(self, number: int) -> dict:
+        """PR state plus every review thread: {"state", "merged", "threads": [{"resolved", "path", "line",
+        "comments": [{"author", "body", "review_id"}]}]}."""
+        q = """query($o: String!, $n: String!, $num: Int!) { repository(owner: $o, name: $n) { pullRequest(number: $num) {
+          state merged reviewThreads(first: 100) { nodes { isResolved path line comments(first: 30) { nodes {
+            author { login } body pullRequestReview { databaseId } } } } } } } }"""
+        pr = self.graphql(q, {"o": self.ref.owner, "n": self.ref.name, "num": number})["repository"]["pullRequest"]
+        return {"state": pr["state"].lower(), "merged": pr["merged"], "threads": [
+            {"resolved": t["isResolved"], "path": t["path"], "line": t["line"], "comments": [
+                {"author": (c.get("author") or {}).get("login"), "body": c["body"],
+                 "review_id": (c.get("pullRequestReview") or {}).get("databaseId")} for c in t["comments"]["nodes"]]}
+            for t in pr["reviewThreads"]["nodes"]]}
 
     def fetch_pr(self, repo: Path, number: int, base_ref: str) -> None:
         """Fetch the PR head (works for forks) and its base branch into refs/remotes/pr/{head,base}."""

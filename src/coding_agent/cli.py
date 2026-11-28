@@ -266,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in PIPELINE_MODULES:  # docs/DEMO_DATA_PROPOSALS.md, one module per proposal
         importlib.import_module(f".pipeline.{name}", __package__).register(sub)
     importlib.import_module(".web.server", __package__).register(sub)   # repo-fix serve
+    importlib.import_module(".web.review_bench", __package__).register(sub)   # repo-fix review-bench
     importlib.import_module(".llm_cache", __package__).register(sub)    # repo-fix llm-cache
     importlib.import_module(".rundb", __package__).register(sub)        # repo-fix db
     importlib.import_module(".dashboard", __package__).register(sub)    # repo-fix dashboard

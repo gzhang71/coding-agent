@@ -64,5 +64,40 @@ def build_env_image(repo: Path, tag: str, setup_cmd: str | None = None, base_ima
     return tag
 
 
+DEP_FILES = ("requirements*.txt", "requirements/*.txt", "*requirements*.txt", "pyproject.toml", "setup.py",
+             "setup.cfg", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "environment.yml")
+
+
+def env_cache_key(repo: Path, setup_cmd: str | None, base_image: str | None = None) -> str:
+    """Same dependency files + setup command + base image -> same environment image."""
+    import hashlib
+    h = hashlib.sha256(f"{base_image or default_image()}\0{setup_cmd or DEFAULT_SETUP}\0".encode())
+    for p in sorted({q for g in DEP_FILES for q in Path(repo).glob(g) if q.is_file()}):
+        h.update(str(p.relative_to(repo)).encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def image_exists(tag: str) -> bool:
+    return subprocess.run(["docker", "image", "inspect", tag], capture_output=True, timeout=60).returncode == 0
+
+
+def cached_env_image(repo: Path, setup_cmd: str | None = None, base_image: str | None = None) -> tuple[str, bool]:
+    """(tag, reused): build the environment image once per dependency set and reuse it afterwards.
+    Cached images are shared between runs, so removing a run never deletes them."""
+    tag = f"repo-fix-env:cache-{env_cache_key(repo, setup_cmd, base_image)}"
+    if image_exists(tag):
+        return tag, True
+    return build_env_image(repo, tag, setup_cmd, base_image), False
+
+
+def cached_tools_image(repo: Path, base_image: str, setup_cmd: str) -> tuple[str, bool]:
+    import hashlib
+    digest = hashlib.sha256((base_image + "\0" + setup_cmd).encode()).hexdigest()[:16]
+    tag = f"repo-fix-env:tools-{digest}"
+    if image_exists(tag):
+        return tag, True
+    return build_env_image(repo, tag, setup_cmd, base_image), False
+
+
 def remove_image(tag: str) -> None:
     subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, timeout=120)

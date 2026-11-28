@@ -3,7 +3,7 @@ name = "coding-agent"
 version = "0.1.0"
 description = "Bug-fixing agent that plugs onto a repo, plus a teacher->student distillation pipeline"
 requires-python = ">=3.10"
-dependencies = ["pytest>=8", "pyyaml>=6"]
+dependencies = ["pytest>=8", "pyyaml>=6", "coverage>=7.4"]
 
 [project.optional-dependencies]
 teacher = ["anthropic>=0.100"]

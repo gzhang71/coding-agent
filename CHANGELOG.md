@@ -7,6 +7,29 @@ Accuracy is "resolved" on the 100 seed demos unless stated; per-instance results
 
 ## [Unreleased]: web app (`repo-fix serve`)
 
+**Measured 2026-11-28, review benchmark v1** (`repo-fix review-bench data/review_bench/demo_shop.jsonl
+--label opus-v1`, Opus 5.5, docker, one pass, verification on): 10 seeded PRs on the demo shop (5 buggy,
+5 clean). Bug recall **5/5**, false approvals **0/5**, clean PRs approved **5/5**, 0.2 blocking/suggestion
+comments per clean PR (a real, verified catch), 0 AI giveaways left, 73 paid calls, **$0.91** total. Every
+bug claim was confirmed by the verifier. **Caveat:** the set is too easy: every planted bug contradicts its
+own docstring. Harder, unlabelled-contract cases are needed before trusting recall.
+First real review (PR #7 on the demo repo, draft): correct verdict, $0.05; it showed "CI is green" was
+blaming PRs for checks already failing on the base, now fixed.
+
+**Implemented 2026-11-28, review agent improvements** (tested offline):
+- Learning from you: drafts are snapshotted; rewritten comments become voice samples, dropped
+  comments become per-repo "don't flag this" examples; auto-post only after N drafts in a row
+  posted unchanged (earned autonomy, default 3). Outcomes: resolved / replied / ignored per comment.
+- Verified comments: every bug claim gets a verifier agent; unconfirmed claims become questions.
+  Optional thorough mode: correctness / tests / security passes, merged and de-duplicated.
+- Context: PR discussion, linked issues, recent history of changed files; coverage of added lines.
+- Rules: per-repo settings (size, coverage, sensitive paths, daily approval cap), docs-only and
+  patch-level dependency bumps relaxed, CI failures that also fail on the base not blamed, "would
+  approve if" explanation.
+- Automation: watcher for review requests and new commits (re-review of the delta), env/tools image
+  cache keyed by dependency files, cost per review (thread-local token tracking).
+- Fixes: local repo paths and the benchmark output resolved to absolute paths (git runs elsewhere).
+
 **Implemented 2026-11-28, PR review agent** (`web/review.py`, `web/voice.py`, page `/reviews`; tested
 offline with a fake GitHub and scripted agents, not yet against a real model or PR):
 - Takes a GitHub PR URL; checks CI, runs tests and the repo's conventions checks base vs PR in the

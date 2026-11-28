@@ -32,6 +32,12 @@ def test_parse_github_urls(url, slug):
     assert ref.is_github and ref.slug == slug and ref.url == f"https://github.com/{slug}.git"
 
 
+def test_local_paths_become_absolute(tmp_path, monkeypatch):
+    (tmp_path / "repo").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert F.parse_repo_url("repo").url == str(tmp_path.resolve() / "repo")
+
+
 def test_parse_other_urls():
     assert not F.parse_repo_url("https://gitlab.com/a/b.git").is_github
     with pytest.raises(ValueError):

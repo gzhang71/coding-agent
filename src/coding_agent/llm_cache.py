@@ -26,6 +26,7 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 import time
 from collections import Counter
 from pathlib import Path
@@ -111,6 +112,7 @@ class LLMCache:
                 resp = _restore(json.loads(row[0]), row[1])
                 with self._lock:
                     self.saved.setdefault(str(request.get("model", "")), Counter()).update(usage_breakdown(resp))
+                _record(resp, live=False)
                 return resp
             except Exception:  # noqa: BLE001 - e.g. SDK upgrade changed the schema: re-fetch
                 self.session["stale"] += 1
@@ -130,6 +132,7 @@ class LLMCache:
             u = self.usage.setdefault(str(request.get("model", "")), Counter())
             u.update(usage_breakdown(resp))
             u["calls"] += 1
+        _record(resp, live=True)
         return resp
 
     # -- maintenance ----------------------------------------------------------------------------
@@ -168,6 +171,32 @@ def _restore(data: Any, rtype: str) -> Any:
 # ---- process-wide cache -------------------------------------------------------------------------
 _cache: LLMCache | None = None
 _cache_lock = threading.Lock()
+_tl = threading.local()
+
+
+@contextmanager
+def track():
+    """Count tokens of the calls made on this thread inside the block, e.g. one review's cost:
+    with track() as usage: ...  -> usage = {"input", "output", "cache_write", "cache_read", "calls",
+    "cached_calls"}; tokens are only those actually paid for (cache hits cost nothing)."""
+    c = Counter()
+    stack = getattr(_tl, "stack", None)
+    if stack is None:
+        stack = _tl.stack = []
+    stack.append(c)
+    try:
+        yield c
+    finally:
+        stack.remove(c)
+
+
+def _record(resp: Any, live: bool) -> None:
+    for c in getattr(_tl, "stack", None) or ():
+        if live:
+            c.update(usage_breakdown(resp))
+            c["calls"] += 1
+        else:
+            c["cached_calls"] += 1
 
 
 def enabled() -> bool:
@@ -187,7 +216,9 @@ def cached_call(provider: str, request: dict, fn: Callable[[], Any]) -> Any:
     """Return fn()'s result, served from / recorded to the cache. `request` must contain every
     input that affects the output (it is the cache key) and no secrets (it is stored)."""
     if not enabled():
-        return fn()
+        resp = fn()
+        _record(resp, live=True)
+        return resp
     return get_cache().call(provider, request, fn)
 
 

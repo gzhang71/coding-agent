@@ -27,6 +27,14 @@ API
   POST /api/reviews/<id>/post              post a review waiting in draft mode
   POST /api/reviews/<id>/edit              {summary?, comments?: [{index, body?, drop?}], event?}
   POST /api/reviews/<id>/cancel | /delete
+  POST /api/reviews/<id>/rereview          review again, focusing on what changed since this review
+  POST /api/reviews/<id>/outcome           read what happened to the posted comments
+  GET  /api/reviews/repos                  per repo: trust (drafts posted unchanged), settings, dropped comments
+  POST /api/reviews/repos/<owner/repo>     {max_lines?, max_files?, min_coverage?, sensitive_extra?,
+                                            sensitive_allow?, daily_approve_cap?}
+  GET  /api/reviews/watch                  the review watcher's settings, state and log
+  POST /api/reviews/watch                  {enabled?, interval?, repos?, mode?, model?, passes?}
+  POST /api/reviews/watch/poll             poll once now
   GET  /api/voice                          your review voice (samples, stats, notes)
   POST /api/voice           {notes?, samples?}   edit it
   POST /api/voice/refresh                  re-learn it from your recent GitHub PR comments
@@ -44,7 +52,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .forge import github_token
+from .forge import ForgeError, github_token
 from .jobs import DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
 from .profile import parse_user_rules
 from .review import ReviewConfig, ReviewRunner, ReviewStore
@@ -113,6 +121,13 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                 return self._json([r.to_dict(full=False) for r in reviews.store.list()])
             if path == "/api/voice":
                 return self._json(reviews.voice.get())
+            if path == "/api/reviews/repos":
+                fb = reviews.feedback.get()["repos"]
+                slugs = sorted(set(fb) | {r.repo.get("slug") for r in reviews.store.list() if r.repo.get("slug")})
+                return self._json([{"slug": sl, **reviews.feedback.repo(sl), "settings": reviews.settings(sl),
+                                    "trust_required": 3} for sl in slugs])
+            if path == "/api/reviews/watch":
+                return self._json(reviews.watcher.get() if reviews.watcher else {"error": "no watcher"})
             m = re.fullmatch(r"/api/reviews/([\w-]+)(/report\.md)?", path)
             if m:
                 rv = reviews.store.get(m.group(1))
@@ -178,6 +193,31 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                     return self._json(reviews.refresh_voice())
                 except Exception as e:  # noqa: BLE001 - token missing, GitHub down...
                     return self._err(400, f"couldn't fetch your comments from GitHub: {e}")
+            if path == "/api/reviews/watch":
+                return self._json(reviews.watcher.configure(body))
+            if path == "/api/reviews/watch/poll":
+                try:
+                    return self._json({"started": reviews.watcher.poll()})
+                except Exception as e:  # noqa: BLE001
+                    return self._err(400, f"poll failed: {e}")
+            m = re.fullmatch(r"/api/reviews/repos/([\w.\-]+/[\w.\-]+)", path)
+            if m:
+                try:
+                    return self._json(reviews.set_settings(m.group(1), body))
+                except (ValueError, TypeError) as e:
+                    return self._err(400, str(e))
+            m = re.fullmatch(r"/api/reviews/([\w-]+)/(rereview|outcome)", path)
+            if m:
+                rv = reviews.store.get(m.group(1))
+                if rv is None:
+                    return self._err(404, "no such review")
+                try:
+                    if m.group(2) == "rereview":
+                        return self._json(reviews.rereview(rv).to_dict(), 201)
+                    reviews.outcome(rv)
+                    return self._json(rv.to_dict())
+                except (ValueError, ForgeError) as e:
+                    return self._err(400, str(e))
             m = re.fullmatch(r"/api/reviews/([\w-]+)/(post|edit|cancel|delete)", path)
             if m:
                 rv = reviews.store.get(m.group(1))
@@ -270,8 +310,12 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
 def serve(host: str = "127.0.0.1", port: int = 8765, jobs_dir: str = "runs/web", backend: str = "docker",
           runner: JobRunner | None = None, reviews: ReviewRunner | None = None) -> ThreadingHTTPServer:
     runner = runner or JobRunner(JobStore(Path(jobs_dir)), backend=backend)
-    reviews = reviews or ReviewRunner(ReviewStore(runner.store.root / "reviews"), backend=runner.backend,
-                                      profiles=runner.profiles)
+    if reviews is None:
+        reviews = ReviewRunner(ReviewStore(runner.store.root / "reviews"), backend=runner.backend, profiles=runner.profiles)
+    if getattr(reviews, "watcher", None) is None:
+        from .watch import Watcher
+        reviews.watcher = Watcher(reviews, reviews.store.root / "watch.json")
+    reviews.watcher.start()
     httpd = ThreadingHTTPServer((host, port), make_handler(runner, reviews))
     httpd.daemon_threads = True
     return httpd

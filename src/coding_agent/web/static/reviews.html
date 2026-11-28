@@ -17,6 +17,8 @@
   <aside>
     <a class="btn wide primary" href="#/new">+ New review</a>
     <a class="btn wide" href="#/voice" style="margin-top:8px">Your review voice</a>
+    <a class="btn wide" href="#/repos" style="margin-top:8px">Repos &amp; trust</a>
+    <a class="btn wide" href="#/watch" style="margin-top:8px">Watcher</a>
     <h2>Reviews</h2>
     <div id="list"><div class="empty">No reviews yet</div></div>
   </aside>
@@ -37,10 +39,11 @@ const api = async (path, opts = {}) => {
   return data;
 };
 const post = (path, body = {}) => api(path, {method: "POST", body: JSON.stringify(body)});
-const ACTIVE = new Set(["queued", "fetching", "cloning", "setup", "profiling", "checking", "reviewing", "editing", "posting"]);
+const ACTIVE = new Set(["queued", "fetching", "cloning", "setup", "profiling", "checking", "reviewing", "verifying", "editing", "posting"]);
 const LABEL = {queued: "queued", fetching: "fetching PR", cloning: "cloning", setup: "installing deps", profiling: "conventions",
   checking: "running checks", reviewing: "reviewing", editing: "voice pass", posting: "posting", posted: "posted",
-  ready: "waiting for you", stale: "stale", failed: "failed", cancelled: "cancelled", APPROVE: "approve", COMMENT: "comment"};
+  ready: "waiting for you", stale: "stale", failed: "failed", cancelled: "cancelled", APPROVE: "approve", COMMENT: "comment",
+  verifying: "checking claims"};
 const badge = s => `<span class="badge b-${esc(s)}">${esc(LABEL[s] || s)}</span>`;
 const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
 const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
@@ -80,6 +83,7 @@ function renderNew(prefill = {}) {
       <div class="checks">
         <label><input type="radio" name="mode" value="auto" checked> Post it automatically</label>
         <label><input type="radio" name="mode" value="draft"> Let me check it first <span class="hint">(you can edit the text, then press Post)</span></label>
+        <label class="hint" style="font-weight:400;margin:2px 0 0 24px">Auto-post takes effect for a repo once you've posted a few of its drafts unchanged; until then reviews wait for you.</label>
         <label style="margin-top:8px"><input type="checkbox" id="auto_approve" checked> Approve when every low-risk check passes <span class="hint">(small, CI green, no new test failures or lint violations, no sensitive files, no blocking comments, reviewer says low risk)</span></label>
       </div>
       <details>
@@ -87,14 +91,18 @@ function renderNew(prefill = {}) {
         <div class="checks" style="margin-top:10px">
           <label><input type="checkbox" id="run_tests" checked> Run the tests in the sandbox, base vs PR</label>
           <label><input type="checkbox" id="profile" checked> Use the repo's conventions (lint, format, type checks)</label>
+          <label><input type="checkbox" id="verify" checked> Check every claimed bug before posting <span class="hint">(unconfirmed claims become questions)</span></label>
+          <label><input type="checkbox" id="thorough"> Thorough: three specialist passes (correctness, tests, security) <span class="hint">(about 3x the cost)</span></label>
         </div>
         <label for="test_cmd">Test command</label><input id="test_cmd" type="text" value="${esc(CONFIG.default_test_cmd)}">
         <label for="setup_cmd">Setup command <span class="hint">(optional)</span></label><textarea id="setup_cmd" placeholder="pip install -e '.[test]'"></textarea>
         <div class="row">
-          <div><label for="max_lines">Low-risk max lines</label><input id="max_lines" type="number" min="1" value="200"></div>
-          <div><label for="max_files">Low-risk max files</label><input id="max_files" type="number" min="1" value="10"></div>
+          <div><label for="max_lines">Low-risk max lines</label><input id="max_lines" type="number" min="1" placeholder="repo setting"></div>
+          <div><label for="max_files">Low-risk max files</label><input id="max_files" type="number" min="1" placeholder="repo setting"></div>
           <div><label for="max_steps">Max agent steps</label><input id="max_steps" type="number" min="5" max="150" value="40"></div>
+          <div><label for="trust_required">Drafts before auto-post</label><input id="trust_required" type="number" min="0" value="3"></div>
         </div>
+        <div class="hint">Size limits left empty use the repo's settings (Repos &amp; trust).</div>
       </details>
       <div style="margin-top:18px;display:flex;gap:12px;align-items:center">
         <button class="primary" type="submit" id="go">Review</button>
@@ -108,8 +116,9 @@ function renderNew(prefill = {}) {
     const body = {pr_url: $("#pr_url").value.trim(), model: $("#model").value,
       mode: document.querySelector("input[name=mode]:checked").value, auto_approve: $("#auto_approve").checked,
       run_tests: $("#run_tests").checked, profile: $("#profile").checked, test_cmd: $("#test_cmd").value.trim(),
-      setup_cmd: $("#setup_cmd").value.trim() || null, max_lines: +$("#max_lines").value, max_files: +$("#max_files").value,
-      max_steps: +$("#max_steps").value};
+      setup_cmd: $("#setup_cmd").value.trim() || null, max_lines: +$("#max_lines").value || null, max_files: +$("#max_files").value || null,
+      max_steps: +$("#max_steps").value, verify: $("#verify").checked, trust_required: +$("#trust_required").value,
+      passes: $("#thorough").checked ? ["correctness", "tests", "security"] : ["general"]};
     $("#go").disabled = true;
     try { const r = await post("/api/reviews", body); location.hash = `#/review/${r.id}`; }
     catch (err) { $("#err").innerHTML = `<div class="error">${esc(err.message)}</div>`; $("#go").disabled = false; }
@@ -158,6 +167,66 @@ async function renderVoice() {
   };
 }
 
+// ---- repos & trust ------------------------------------------------------------------------------
+async function renderRepos() {
+  current = null; stopPoll();
+  const repos = await api("/api/reviews/repos");
+  $("#main").innerHTML = `<div class="card"><h2 style="margin:0 0 4px;font-size:20px">Repos &amp; trust</h2>
+    <div class="hint">Auto-post (and auto-approve) only takes effect for a repo after you've posted ${3} of its drafts in a row without changes. Comments you drop are remembered as "don't flag this" for that repo. These settings shape the low-risk rules.</div></div>
+    ${repos.length ? repos.map((x, i) => `<div class="card">
+      <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font-size:15px">${esc(x.slug)}</h3>
+        <span class="badge ${x.streak >= 3 ? "b-posted" : "b-stale"}">${x.streak >= 3 ? "auto-post earned" : `trust ${x.streak}/3`}</span>
+        <span class="hint">${x.posted} draft(s) posted by you, ${x.unchanged} unchanged</span></div>
+      <div class="row">
+        <div><label>Max lines</label><input data-k="max_lines" data-i="${i}" type="number" value="${esc(x.settings.max_lines)}"></div>
+        <div><label>Max files</label><input data-k="max_files" data-i="${i}" type="number" value="${esc(x.settings.max_files)}"></div>
+        <div><label>Min coverage of added lines (0-1)</label><input data-k="min_coverage" data-i="${i}" type="number" step="0.05" min="0" max="1" value="${esc(x.settings.min_coverage)}"></div>
+        <div><label>Daily approval cap</label><input data-k="daily_approve_cap" data-i="${i}" type="number" min="0" value="${esc(x.settings.daily_approve_cap)}"></div>
+      </div>
+      <label>Extra sensitive paths <span class="hint">(comma-separated globs, e.g. billing/*)</span></label><input data-k="sensitive_extra" data-i="${i}" type="text" value="${esc((x.settings.sensitive_extra || []).join(", "))}">
+      <label>Paths that are fine here <span class="hint">(exempt from the sensitive list, e.g. Makefile)</span></label><input data-k="sensitive_allow" data-i="${i}" type="text" value="${esc((x.settings.sensitive_allow || []).join(", "))}">
+      <div style="margin-top:12px"><button class="primary" data-save="${i}">Save</button></div>
+      ${(x.dropped || []).length ? `<details><summary>Comments you dropped (${x.dropped.length}): the reviewer avoids these</summary>${x.dropped.map(d => `<div class="cmt"><span class="chip sev-${esc(d.severity)}">${esc(d.severity)}</span> <div class="text">${esc(d.body)}</div></div>`).join("")}</details>` : ""}
+    </div>`).join("") : `<div class="card empty">No repos yet. They appear after the first review.</div>`}`;
+  document.querySelectorAll("[data-save]").forEach(b => b.onclick = async () => {
+    const i = b.dataset.save, body = {};
+    document.querySelectorAll(`[data-i="${i}"]`).forEach(inp => body[inp.dataset.k] = inp.type === "number" ? +inp.value : inp.value);
+    try { await post(`/api/reviews/repos/${repos[i].slug}`, body); renderRepos(); } catch (err) { alertInline(err.message); }
+  });
+}
+
+// ---- watcher -----------------------------------------------------------------------------------
+async function renderWatch() {
+  current = null; stopPoll();
+  const w = await api("/api/reviews/watch");
+  const models = CONFIG.models.map(m => `<option value="${esc(m.id)}" ${m.id === w.model ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+  $("#main").innerHTML = `<div class="card"><h2 style="margin:0 0 4px;font-size:20px">Watcher</h2>
+    <div class="hint">When on, it checks GitHub every few minutes for PRs that request your review and reviews each new head commit. PRs it already reviewed get a re-review when they get new commits. Reviews it starts still go through trust and the daily approval cap.</div>
+    <div class="checks" style="margin-top:12px"><label><input type="checkbox" id="w_enabled" ${w.enabled ? "checked" : ""}> Watch for review requests</label></div>
+    <div class="row">
+      <div><label>Check every (seconds)</label><input id="w_interval" type="number" min="60" value="${esc(w.interval)}"></div>
+      <div><label>Model</label><select id="w_model">${models}</select></div>
+      <div><label>Reviews it starts</label><select id="w_mode"><option value="draft" ${w.mode === "draft" ? "selected" : ""}>wait for me</option><option value="auto" ${w.mode === "auto" ? "selected" : ""}>post automatically (once trusted)</option></select></div>
+    </div>
+    <label>Only these repos <span class="hint">(comma-separated owner/repo; empty = all)</span></label><input id="w_repos" type="text" value="${esc((w.repos || []).join(", "))}">
+    <div style="margin-top:14px;display:flex;gap:8px"><button class="primary" id="w_save">Save</button><button id="w_poll">Check now</button>
+      <span class="hint" style="align-self:center">${w.last_poll ? `last checked ${ago(w.last_poll)}` : "never checked"}</span></div>
+    <div id="werr"></div>
+    <h3 style="margin:18px 0 8px;font-size:15px">Log</h3>
+    <div class="log">${(w.log || []).slice().reverse().map(e => `<div><span class="t">${clock(e.t)}</span>${esc(e.msg)}</div>`).join("") || `<div class="t">nothing yet</div>`}</div>
+  </div>`;
+  $("#w_save").onclick = async () => {
+    await post("/api/reviews/watch", {enabled: $("#w_enabled").checked, interval: +$("#w_interval").value, model: $("#w_model").value,
+      mode: $("#w_mode").value, repos: $("#w_repos").value});
+    renderWatch();
+  };
+  $("#w_poll").onclick = async () => {
+    $("#w_poll").disabled = true;
+    try { const res = await post("/api/reviews/watch/poll"); await renderWatch(); if (res.started.length) loadList().catch(() => {}); }
+    catch (err) { $("#werr").innerHTML = `<div class="error">${esc(err.message)}</div>`; $("#w_poll").disabled = false; }
+  };
+}
+
 // ---- one review --------------------------------------------------------------------------------
 async function openReview(id) {
   if (current !== id) { current = id; events = []; lastSeq = 0; lastSig = null; editing = false; confirming = null; $("#main").innerHTML = `<div class="empty">Loading…</div>`; }
@@ -179,10 +248,11 @@ async function openReview(id) {
 }
 
 function stepper(r) {
-  const order = ["fetching", "cloning", "setup", "profiling", "checking", "reviewing", "editing", "posting"];
+  const order = ["fetching", "cloning", "setup", "profiling", "checking", "reviewing", "verifying", "editing", "posting"];
   const names = {fetching: "Fetch PR", cloning: "Clone", setup: "Environment", profiling: "Conventions", checking: "Checks",
-    reviewing: "Review", editing: "Your voice", posting: r.config.mode === "draft" ? "You check & post" : "Post"};
-  const list = order.filter(s => (s !== "setup" || CONFIG.backend === "docker") && (s !== "profiling" || r.config.profile));
+    reviewing: "Review", verifying: "Check claims", editing: "Your voice", posting: r.config.mode === "draft" || r.held ? "You check & post" : "Post"};
+  const list = order.filter(s => (s !== "setup" || CONFIG.backend === "docker") && (s !== "profiling" || r.config.profile)
+    && (s !== "verifying" || r.config.verify));
   const done = r.status === "posted";
   let idx = list.indexOf(r.status);
   if (["ready", "stale"].includes(r.status)) idx = list.indexOf("posting");
@@ -207,8 +277,23 @@ function signalsCard(r) {
     <div class="grp">Tests (sandbox, base vs PR)</div>
     <div style="font-size:13px">${!t ? "" : t.skipped ? "Skipped." : !t.ran ? "Couldn't run the suite." :
       `${t.head_passed} passed, ${t.head_failed} failing on the PR. New failures: ${t.new_failures.length ? t.new_failures.map(esc).join(", ") : "none"}. Fixed by the PR: ${t.fixed.length ? t.fixed.map(esc).join(", ") : "none"}.`}</div>
+    ${s.coverage ? `<div class="grp">Coverage of the added lines</div><div style="font-size:13px">${s.coverage.unknown ? esc(s.coverage.unknown) : s.coverage.ratio === null ? "No executable code lines added." :
+      `${s.coverage.covered}/${s.coverage.lines} added lines run by the tests (${Math.round(s.coverage.ratio * 100)}%)` + Object.entries(s.coverage.files || {}).map(([p, v]) => `<div class="hint">${esc(p)}: ${v.covered}/${v.lines}</div>`).join("")}</div>` : ""}
     ${lint && lint.checks && lint.checks.length ? `<div class="grp">Repo checks on changed files</div><ul>${lint.checks.map(c => `<li>${esc(c.name)}: ${c.n_new ? `<span style="color:var(--bad)">${c.n_new} new</span><ul>${c.new.slice(0, 8).map(v => `<li><code>${esc(v)}</code></li>`).join("")}</ul>` : "no new violations"}</li>`).join("")}</ul>` : ""}
     ${r.checked && r.checked.length ? `<div class="grp">The reviewer looked at</div><ul>${r.checked.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+
+function contextCard(r) {
+  const c = r.context || {};
+  const hist = Object.entries(c.history || {});
+  if (!(c.issues || []).length && !(c.discussion || []).length && !hist.length && !(r.delta && r.delta.earlier)) return "";
+  return `<div class="card conv"><h3 style="margin:0;font-size:15px">Context the reviewer had</h3>
+    ${(c.issues || []).map(i => `<div class="grp">Linked issue #${esc(i.number)}</div><div style="font-size:13px">${esc(i.title)}</div>`).join("")}
+    <div class="grp">Discussion</div><div style="font-size:13px">${(c.discussion || []).length ? `${c.discussion.length} earlier comment(s), so it won't repeat them` : "none yet"}</div>
+    ${hist.length ? `<div class="grp">Recent history of the changed files</div>${hist.map(([f, lines]) => `<div style="font-size:12px;margin-top:4px"><code>${esc(f)}</code><div class="hint">${lines.map(esc).join("<br>")}</div></div>`).join("")}` : ""}
+    ${r.delta && r.delta.earlier ? `<div class="grp">Re-review since ${esc((r.delta.prev_head || "").slice(0, 8))}</div><div style="font-size:13px">${r.delta.note ? esc(r.delta.note) : ""}
+      ${r.delta.earlier.map(e => `<div>${(r.delta.addressed || []).includes(e.n) ? "✓ addressed" : "• open"}: ${esc(e.body)}</div>`).join("")}</div>` : ""}
   </div>`;
 }
 
@@ -220,9 +305,12 @@ function commentsCard(r) {
       <div style="display:flex;gap:8px;align-items:center">${sevChip(c.severity)}
         <span class="where">${esc(c.path)}${c.line ? ":" + esc(c.line) : ""}</span>
         <span class="hint">${c.inline ? "inline" : "not on a changed line: goes in the review body"}</span>
+        ${c.verified === true ? `<span class="chip" style="color:var(--ok)">bug confirmed</span>` : c.verified === false ? `<span class="chip" style="color:var(--warn)">claim not confirmed: was ${esc(c.was)}</span>` : ""}
+        ${r.config.passes.length > 1 && c.pass ? `<span class="hint">${esc(c.pass)} pass</span>` : ""}
         ${canEdit && editing ? `<label class="hint" style="margin:0 0 0 auto;display:flex;gap:4px;font-weight:400"><input type="checkbox" data-drop="${i}"> drop</label>` : ""}</div>
       ${canEdit && editing ? `<textarea class="prose" data-body="${i}" style="min-height:60px;margin-top:6px">${esc(c.body)}</textarea>` : `<div class="text">${esc(c.body)}</div>`}
       ${(c.tells || []).length ? `<div class="tell">reads like AI: ${c.tells.map(esc).join(", ")}</div>` : ""}
+      ${c.verify_evidence ? `<details><summary>${c.verified ? "How it was confirmed" : "Why it couldn't be confirmed"}</summary><div class="text hint">${esc(c.verify_evidence)}</div></details>` : ""}
     </div>`;
   const posted = r.posted;
   return `<div class="card">
@@ -244,9 +332,22 @@ function decisionCard(r) {
     <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font-size:15px">Decision</h3>
       ${canEdit ? `<select id="event" style="width:auto"><option value="COMMENT" ${r.decision.event === "COMMENT" ? "selected" : ""}>Comment</option><option value="APPROVE" ${r.decision.event === "APPROVE" ? "selected" : ""}>Approve</option></select>` : badge(r.decision.event)}
       <span class="hint">${esc(r.decision.why)}</span></div>
+    ${r.decision.would_approve_if && r.decision.would_approve_if.length ? `<div class="hint" style="margin-top:6px">Would approve if: ${r.decision.would_approve_if.map(esc).join("; ")}</div>` : ""}
     ${r.posted ? `<div style="margin-top:8px">Posted ${ago(r.posted.at)}: <a href="${esc(r.posted.url)}" target="_blank" rel="noopener">${esc(r.posted.url)}</a></div>` : ""}
+    ${r.learned && Object.keys(r.learned).length ? `<div class="hint" style="margin-top:6px">${r.learned.unchanged ? "You posted the draft unchanged" : `Learned from your edits: ${r.learned.edited} rewritten, ${r.learned.dropped} dropped${r.learned.summary_edited ? ", summary rewritten" : ""}`}; ${r.learned.new_voice_samples} new voice sample(s); trust streak now ${r.learned.streak}.</div>` : ""}
     <table class="rules">${rules.map(x => `<tr><td class="${x.ok ? "ok" : "no"}">${x.ok ? "✓" : "✗"}</td><td>${esc(x.rule)}</td><td class="d">${esc(x.detail)}</td></tr>`).join("")}</table>
     ${r.risk && r.risk.reasons && r.risk.reasons.length ? `<div class="grp" style="margin-top:12px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase">Reviewer's risk notes (${esc(r.risk.level)})</div><ul style="font-size:13px;margin:6px 0 0;padding-left:18px">${r.risk.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+
+function outcomeCard(r) {
+  if (!r.posted) return "";
+  const o = r.outcome || {};
+  return `<div class="card"><div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font-size:15px">What happened after posting</h3>
+      <div style="flex:1"></div><button id="outcome">${o.checked ? "Check again" : "Check what happened"}</button></div>
+    ${o.checked ? `<div style="font-size:13px;margin-top:8px">PR ${esc(o.pr_state)} · ${o.resolved} resolved · ${o.replied} replied to · ${o.open} still open <span class="hint">(checked ${ago(o.checked)})</span></div>
+      ${(o.threads || []).map(t => `<div class="cmt"><span class="chip">${esc(t.status)}</span> <span class="where">${esc(t.path)}:${esc(t.line)}</span>${t.last_reply ? `<div class="text hint">${esc(t.last_reply)}</div>` : ""}</div>`).join("")}` :
+      `<div class="hint" style="margin-top:6px">Reads the PR's review threads: which comments were resolved, which got replies, which were ignored.</div>`}
   </div>`;
 }
 
@@ -257,23 +358,27 @@ function renderReview(r) {
   <div class="card">
     <div class="jobhead">
       <div><h2>${pr.title ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">${esc(r.repo.slug)}#${esc(r.repo.number)}</a> ${esc(pr.title)}` : esc(r.config.pr_url)}</h2>
-        <div class="sub">${pr.author ? `by ${esc(pr.author)} · ${esc(pr.head_ref)} → ${esc(pr.base_ref)} · +${pr.additions}/−${pr.deletions} in ${(pr.files || []).length} file(s) · ` : ""}${esc(r.config.model)} · ${r.config.mode === "draft" ? "check first" : "auto-post"} · started ${ago(r.created)}</div></div>
+        <div class="sub">${pr.author ? `by ${esc(pr.author)} · ${esc(pr.head_ref)} → ${esc(pr.base_ref)} · +${pr.additions}/−${pr.deletions} in ${(pr.files || []).length} file(s) · ` : ""}${r.category ? esc(r.category) + " · " : ""}${esc(r.config.model)} · ${r.config.mode === "draft" ? "check first" : "auto-post"}${r.config.source === "watch" ? " · started by the watcher" : ""}${r.config.previous ? " · re-review" : ""}${r.cost && r.cost.usd != null ? ` · $${r.cost.usd.toFixed(2)}` : ""} · started ${ago(r.created)}</div></div>
       <div class="actions">${badge(r.status)}
         ${r.status === "ready" || (r.status === "failed" && r.decision && r.decision.event && !r.posted) ? `<button class="${confirming === "post" ? "confirm" : "primary"}" id="post">${confirming === "post" ? `Confirm: post ${esc((r.decision.event || "").toLowerCase())} on GitHub` : "Post review"}</button>` : ""}
         ${ACTIVE.has(r.status) ? `<button class="danger" id="cancel">Cancel</button>` : ""}
         ${r.decision && r.decision.event ? `<a class="btn" href="/api/reviews/${esc(r.id)}/report.md">Report</a>` : ""}
+        ${(r.status === "stale" || r.status === "posted") && r.repo.head_sha ? `<button id="rereview">Re-review new commits</button>` : ""}
         <button id="again">Run again</button>
         ${ACTIVE.has(r.status) ? "" : `<button class="${confirming === "delete" ? "confirm" : "danger"}" id="del">${confirming === "delete" ? "Confirm: remove" : "Remove"}</button>`}
       </div>
     </div>
     ${stepper(r)}
     ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
-    ${r.status === "stale" ? `<div class="error">The PR got new commits after this review, so it wasn't posted. Run it again.</div>` : ""}
+    ${r.status === "stale" ? `<div class="error">The PR got new commits after this review, so it wasn't posted. Re-review the new commits.</div>` : ""}
+    ${r.held && r.status === "ready" ? `<div class="error" style="background:var(--warn-bg);color:var(--warn)">${esc(r.held)}</div>` : ""}
   </div>
   ${r.intent ? `<div class="card"><h3 style="margin:0 0 6px;font-size:15px">What the PR is for</h3><div class="summarytext" style="margin:0">${esc(r.intent)}</div><div class="hint" style="margin-top:6px">For your notes; not posted.</div></div>` : ""}
   ${decisionCard(r)}
   ${commentsCard(r)}
+  ${outcomeCard(r)}
   ${signalsCard(r)}
+  ${contextCard(r)}
   <div class="card"><h3 style="margin:0 0 10px;font-size:15px">Process</h3>
     <div class="log" id="log">${events.map(e => `<div><span class="t">${clock(e.t)}</span>${esc(e.msg)}</div>`).join("") || `<div class="t">waiting…</div>`}</div></div>`;
   const lg = $("#log"); if (atBottom) lg.scrollTop = lg.scrollHeight;
@@ -293,6 +398,8 @@ function renderReview(r) {
     catch (err) { alertInline(err.message); }
   });
   on("#edit", () => { editing = true; renderReview(r); });
+  on("#rereview", async () => { try { const n = await post(`/api/reviews/${r.id}/rereview`); location.hash = `#/review/${n.id}`; } catch (err) { alertInline(err.message); } });
+  on("#outcome", async () => { try { await post(`/api/reviews/${r.id}/outcome`); lastSig = null; openReview(r.id); } catch (err) { alertInline(err.message); } });
   on("#cancelEdit", () => { editing = false; renderReview(r); });
   on("#saveEdit", async () => {
     const comments = r.comments.map((c, i) => ({index: i, body: $(`[data-body="${i}"]`).value, drop: $(`[data-drop="${i}"]`).checked}));
@@ -305,7 +412,8 @@ function renderReview(r) {
 
 function route() {
   const m = location.hash.match(/^#\/review\/([\w-]+)/);
-  if (m) openReview(m[1]); else if (location.hash === "#/voice") renderVoice().catch(err => alertInline(err.message)); else renderNew();
+  const page = {"#/voice": renderVoice, "#/repos": renderRepos, "#/watch": renderWatch}[location.hash];
+  if (m) openReview(m[1]); else if (page) page().catch(err => alertInline(err.message)); else renderNew();
 }
 window.addEventListener("hashchange", route);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && confirming) { confirming = null; lastSig = null; if (current) openReview(current); } });
