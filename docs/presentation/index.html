@@ -286,7 +286,7 @@ img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px
     <div class="card train"><h3>LoRA (<code>train_lora.py</code>)</h3><ul>
       <li>PEFT, <b>r = 64, α = 128</b>, all linear layers, no dropout</li>
       <li>lr 1e-4, grad-accum 16, up to 32k tokens</li>
-      <li>objectives: <code>sft</code> · <code>dpo</code> · <code>pg</code> · <code>tokenkl</code> · <code>gkd</code></li>
+      <li>objectives: <code>sft</code> · <code>dpo</code> · <code>pg</code> (GRPO) · <code>tokenkl</code> · <code>gkd</code></li>
       <li>trains outside the repo (GPU box); deploys to Fireworks on-demand</li></ul></div>
     <div class="card"><h3>SFT mix</h3><ul>
       <li>engineer + teacher + on-policy + the student's own successes</li>
@@ -323,7 +323,8 @@ img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px
         <li>edits under <code>tests/</code> never reach the grader; hidden tests are applied last</li></ul></div>
     </div>
     <div>
-      <div class="card train"><h3>Update: clipped policy gradient</h3><ul>
+      <div class="card train"><h3>Update: GRPO (DAPO-style)</h3><ul>
+        <li><b>group-relative advantage</b>: each rollout's reward vs. the other 7 on the same instance; no value model or critic (not PPO)</li>
         <li>asymmetric ratio clip: <code>clip-low 0.2</code>, <code>clip-high 0.28</code>, so rare good tokens can grow</li>
         <li><b>token-level loss</b>: long episodes aren't diluted</li>
         <li>advantage clip 5, KL to reference β 0.05, two passes per batch</li>
