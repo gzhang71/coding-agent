@@ -966,9 +966,10 @@ class JobRunner:
             mem = self._memory(job, bug.problem_statement)
             task = bug.problem_statement + (f"\n\n{mem}" if mem else "")
             with self._env(job) as env:
-                res = run_agent(self.policy_factory(cfg.model), env, task, cfg.test_cmd,
-                                cfg.max_steps, on_step=self._step_logger(job, bug))
+                policy = self.policy_factory(cfg.model)
+                res = run_agent(policy, env, task, cfg.test_cmd, cfg.max_steps, on_step=self._step_logger(job, bug))
                 patch = env.diff(exclude_tests=False) if bug.source == "feature" else res.patch
+            self._save_trajectory(job, bug, "fix", policy, task, res.trajectory)
             bug.patch = patch
             bug.summary = next((s.thought for s in reversed(res.trajectory) if s.thought), "")[:2000]
             if not patch.strip():
@@ -1035,6 +1036,19 @@ class JobRunner:
             self._log(job, f"couldn't comment on {job.ticket['key']} ({e}); the questions are on this run", bug)
         return False
 
+    def _save_trajectory(self, job: Job, bug: Bug, name: str, policy, task: str, steps) -> None:
+        """The coding agent's episode, for learning from what happened to its PR (pipeline/rl_outcomes.py)."""
+        from ..agent import AgentOptions
+        try:
+            opts = getattr(policy, "agent_options", None) or AgentOptions()
+            (self.store.dir(job) / f"trajectory-{bug.id}-{name}.json").write_text(json.dumps({
+                "pass": name, "bug": bug.id, "kind": "feature" if bug.source == "feature" else "bug",
+                "system": opts.system_prompt(), "task": task, "test_cmd": job.config.test_cmd,
+                "steps": [{"thought": st.thought, "action": dataclasses.asdict(st.action), "observation": st.observation}
+                          for st in steps]}))
+        except Exception:  # noqa: BLE001 - a record for training must never break the run
+            pass
+
     def _log_feature_result(self, job: Job, bug: Bug) -> None:
         v = bug.verification
         new_tests = v.get("new_tests") or {}
@@ -1057,9 +1071,11 @@ class JobRunner:
         self.store.save(job)
         with self._env(job) as env:
             env.apply_patch(bug.patch)
-            run_agent(self.policy_factory(cfg.model), env, task + "\n\n" + review_feedback(first), cfg.test_cmd,
-                      min(cfg.max_steps, 25), on_step=self._step_logger(job, bug, "revision step"))
+            policy, rtask = self.policy_factory(cfg.model), task + "\n\n" + review_feedback(first)
+            res = run_agent(policy, env, rtask, cfg.test_cmd, min(cfg.max_steps, 25),
+                            on_step=self._step_logger(job, bug, "revision step"))
             patch = env.diff(exclude_tests=False)
+        self._save_trajectory(job, bug, "revision", policy, rtask, res.trajectory)
         rev = {"first_review": first, "t": time.time()}
         if not patch.strip() or patch == bug.patch:
             bug.status = before["status"]

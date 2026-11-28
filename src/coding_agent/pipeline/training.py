@@ -134,7 +134,7 @@ def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, sample
          teacher: str = "claude-opus-5-5", base_model_hf: str = "<HF id of the student base>",
          signal: str = "reasoning", teacher_weights: str = "<HF id of the teacher>",
          prev_round_dir: Path | None = None, features: str | None = None, review_cases: str | None = None,
-         review_outcomes: str | None = None) -> list[Stage]:
+         review_outcomes: str | None = None, job_outcomes: str | None = None) -> list[Stage]:
     """`signal` (teacher_signal.select_mode) picks the distillation path: action / reasoning use
     on-policy relabels; topk adds teacher log-prob scoring + a tokenkl step; logits adds a GKD step
     against the teacher's weights.
@@ -244,12 +244,19 @@ def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, sample
                "--pass-rates", str(r / "pass_rates.json"), "--reward", "shaped", "--dynamic-sampling",
                "--exclude-ids", m, "--out", str(r / "rl_batch.jsonl")],
               paid="Fireworks inference (8 episodes per instance)", needs=["forgetting-gate", "rl-weights"]),
+        *([Stage("rl-outcomes", "off-policy records from the coding agent's merged (+1) and closed-unmerged (-1) "
+                                "PRs in the web app, centred, weight 0.3",
+                 ["rl-outcomes", "--jobs", job_outcomes, "--out", str(r / "outcome_batch.jsonl")])]
+          if job_outcomes else []),
         Stage("train-rl", "clipped policy gradient (GRPO advantages, clip-higher, token-level loss) + KL + "
-                          "retention anchor, 2 passes; then redeploy, re-run eval and the forgetting gate", None,
+                          "retention anchor, 2 passes; then redeploy, re-run eval and the forgetting gate"
+                          + ("; plus the PR-outcome records" if job_outcomes else ""), None,
               paid="GPU hours", external=f"python scripts/train_lora.py --base {base_model_hf} --adapter "
-                                         f"{r / 'lora_dpo'} --data {r / 'rl_batch.jsonl'} --objective pg "
-                                         f"--loss-agg token --clip-low 0.2 --clip-high 0.28 --epochs 2 "
-                                         f"{retain} --out {r / 'lora_rl'}", needs=["rl-rollouts"]),
+                                         f"{r / 'lora_dpo'} --data {r / 'rl_batch.jsonl'} "
+                                         + (f"--data {r / 'outcome_batch.jsonl'} " if job_outcomes else "")
+                                         + f"--objective pg --loss-agg token --clip-low 0.2 --clip-high 0.28 "
+                                         f"--epochs 2 {retain} --out {r / 'lora_rl'}",
+              needs=["rl-rollouts"] + (["rl-outcomes"] if job_outcomes else [])),
     ]
     if review_cases or review_outcomes:
         stages += [
@@ -359,7 +366,8 @@ def cmd_student_train(a) -> int:
     stages = plan(round_dir, Path(a.splits), a.rollouts, a.samples, a.teacher, a.base_model, sig.mode,
                   t_caps.weights or "<HF id of the teacher>",
                   Path(a.runs) / a.prev_round if a.prev_round else None,
-                  features=a.features, review_cases=a.review_cases, review_outcomes=a.review_outcomes)
+                  features=a.features, review_cases=a.review_cases, review_outcomes=a.review_outcomes,
+                  job_outcomes=a.job_outcomes)
     if not a.run:
         print(f"Student training round {a.round!r} (outputs in {round_dir}); nothing is run without --run.")
         print(f"Distillation signal: {sig.mode} (repo-fix distill-signal explains why)\n")
@@ -412,6 +420,8 @@ def register(subparsers) -> None:
     t.add_argument("--review-cases", default=None, help="seeded PR cases: RL for the PR review agent")
     t.add_argument("--review-outcomes", default=None,
                    help="the web app's reviews dir (e.g. runs/web/reviews): real outcomes as a smaller RL term")
+    t.add_argument("--job-outcomes", default=None,
+                   help="the web app's runs dir (e.g. runs/web): merged / closed agent PRs as a smaller RL term")
     t.add_argument("--run", default=None, help="stage name to execute")
     t.add_argument("--yes", action="store_true", help="allow a paid stage")
     t.set_defaults(fn=cmd_student_train)

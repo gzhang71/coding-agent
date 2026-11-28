@@ -279,6 +279,21 @@ def test_outcome_reads_what_happened(pr):
     assert "## What happened after posting" in (runner.store.dir(r) / "report.md").read_text()
 
 
+def test_outcome_counts_comments_whose_code_changed_as_addressed(pr):
+    runner, _, work = pr
+    r = _review(runner, trust_required=0)
+    o = runner.outcome(r)
+    assert o["code_checked"] and o["addressed"] == 0 and [t["code_changed"] for t in o["threads"]] == [False, False]
+    push_commit(work)                                    # rewrites line 2: both comments are within 3 lines of it
+    o = runner.outcome(r)
+    assert [(t["line"], t["status"]) for t in o["threads"]] == [(2, "addressed"), (5, "addressed")]
+    assert o["addressed"] == 2 and o["resolved"] == 0
+    assert runner._code_changed(r, [{"path": "calc/ops.py", "line": 30}, {"path": "calc/text.py", "line": 1}]) == \
+        {("calc/ops.py", 30): False, ("calc/text.py", 1): False}             # far away / another file
+    from coding_agent.pipeline.rl_review import outcome_reward
+    assert outcome_reward(o) > outcome_reward({**o, "threads": [{**t, "status": "resolved"} for t in o["threads"]]})
+
+
 # ---- #3 fewer, verified comments ---------------------------------------------------------------
 BUG = {"path": "calc/ops.py", "line": 2, "body": "this breaks for floats", "severity": "blocking", "claim": "bug",
        "evidence": "eyeballed it"}

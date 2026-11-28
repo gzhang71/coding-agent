@@ -635,3 +635,32 @@ def test_triage_without_questions_or_verdict_counts_as_clear(tmp_path):
     job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7", profile=False))
     _wait(job)
     assert job.bugs[0].status == "implemented"
+
+
+# ---- PR outcomes as a training signal ------------------------------------------------------------
+def test_merged_and_closed_prs_become_off_policy_records(tmp_path):
+    from coding_agent.pipeline import rl_outcomes as RO
+    runner = _feature_runner(tmp_path)
+    jobs = []
+    for i in range(2):
+        job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path / f"r{i}")), kind="feature", ticket="ENG-7",
+                                        auto_pr=True, profile=False, triage=False))
+        _wait(job)
+        jobs.append(job)
+    runner.pool.shutdown(wait=True)
+    d = runner.store.dir(jobs[0])
+    traj = json.loads((d / "trajectory-f1-fix.json").read_text())
+    assert traj["kind"] == "feature" and "calc.ops needs mul(a, b)." in traj["task"] and traj["test_cmd"]
+    assert traj["steps"][0]["action"]["tool"] == "str_replace" and traj["system"]
+    assert RO.outcome_records(tmp_path / "jobs") == []                       # PRs still open: nothing settled
+    for job, state in zip(jobs, ("merged", "closed")):
+        job.bugs[0].pr["state"] = state
+        runner.store.save(job)
+    recs = RO.outcome_records(tmp_path / "jobs", weight=0.3)
+    assert len(recs) == 2 and {r["agent"] for r in recs} == {"coding"} and all(r["off_policy"] for r in recs)
+    by = {r["reward_breakdown"]["outcome"]: r for r in recs}
+    assert by["merged"]["advantage_grpo"] == pytest.approx(0.3) and by["closed"]["advantage_grpo"] == pytest.approx(-0.3)
+    msgs = by["merged"]["messages"]
+    assert msgs[0]["role"] == "system" and "calc.ops needs mul(a, b)." in msgs[1]["content"]
+    assert "Run the test suite with" in msgs[1]["content"]                    # same task wording as the run saw
+    assert sum(by["merged"]["loss_mask"]) == len([m for m in msgs if m["role"] == "assistant"])

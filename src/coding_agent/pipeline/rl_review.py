@@ -20,7 +20,8 @@ passes (the agent that reads the PR and writes the review), saved by ReviewRunne
 trajectory-<pass>.json with the exact system prompt and task it saw.
 
 Real outcomes (`--outcomes`) add a smaller, off-policy term from reviews you posted on real PRs:
-the share of its comments people resolved (+), replied to (+½) or left open (-½), centred on the
+the share of its comments whose code changed afterwards (+1), replied to (+½), resolved with no
+change there (+¼) or left open (-½), centred on the
 mean and scaled by `--outcome-weight`. Those reviews were written by whichever model you used, so
 this works like advantage-weighted imitation of the reviews that landed well.
 
@@ -76,11 +77,14 @@ def seeded_reward(case: dict, score: dict, comments: list[dict], cfg: ReviewRewa
 
 
 def outcome_reward(outcome: dict | None) -> float | None:
-    """From ReviewRunner.outcome(): resolved +1, replied +0.5, still open -0.5, averaged over threads."""
+    """From ReviewRunner.outcome(), averaged over threads: addressed (the code under the comment
+    changed afterwards) +1, replied to +0.5, resolved without a change there +0.25 (often "won't
+    fix"), still open -0.5. Outcomes checked before the code check existed count resolved as +1."""
     threads = (outcome or {}).get("threads") or []
     if not threads:
         return None
-    pts = {"resolved": 1.0, "replied": 0.5, "open": -0.5}
+    pts = {"addressed": 1.0, "resolved": 0.25 if (outcome or {}).get("code_checked") else 1.0,
+           "replied": 0.5, "open": -0.5}
     return sum(pts.get(t.get("status"), 0.0) for t in threads) / len(threads)
 
 
@@ -100,10 +104,11 @@ def to_record(traj: dict, group_id: str, reward: float, adv_grpo: float, adv_rlo
     from ..sft import render_messages
 
     steps = [Step(s["thought"], Action(**s["action"]), s["observation"]) for s in traj["steps"]]
-    demo = Demo(instance_id=group_id, repo="", base_commit=None, problem_statement=traj["task"], test_cmd="",
+    demo = Demo(instance_id=group_id, repo="", base_commit=None, problem_statement=traj["task"],
+                test_cmd=traj.get("test_cmd") or "",
                 test_patch="", FAIL_TO_PASS=[], PASS_TO_PASS=[], patch="", trajectory=steps)
     msgs = render_messages(demo, system_prompt=traj["system"])
-    return {"instance_id": group_id, "group_id": group_id, "agent": "review", "pass": traj["pass"],
+    return {"instance_id": group_id, "group_id": group_id, "agent": extra.pop("agent", "review"), "pass": traj["pass"],
             "messages": msgs, "loss_mask": [m["role"] == "assistant" for m in msgs], "reward": reward,
             "advantage_grpo": adv_grpo, "advantage_rloo": adv_rloo, **extra}
 

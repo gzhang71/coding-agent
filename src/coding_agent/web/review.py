@@ -540,15 +540,53 @@ class ReviewRunner(JobRunner):
             items.append({"path": t["path"], "line": t["line"], "resolved": t["resolved"], "replies": len(replies),
                           "last_reply": replies[-1]["body"][:300] if replies else "",
                           "status": "resolved" if t["resolved"] else "replied" if replies else "open"})
+        changed = self._code_changed(r, items)
+        for i in items:
+            i["code_changed"] = changed.get((i["path"], i["line"])) if changed is not None else None
+            if i["code_changed"]:
+                i["status"] = "addressed"          # the lines it was about changed: the strongest signal
         r.outcome = {"checked": time.time(), "pr_state": "merged" if data["merged"] else data["state"],
-                     "threads": items, "resolved": sum(i["status"] == "resolved" for i in items),
+                     "threads": items, "addressed": sum(i["status"] == "addressed" for i in items),
+                     "resolved": sum(i["status"] == "resolved" for i in items),
                      "replied": sum(i["status"] == "replied" for i in items),
-                     "open": sum(i["status"] == "open" for i in items)}
-        self._log(r, f"outcome: PR {r.outcome['pr_state']}; {r.outcome['resolved']} resolved, "
+                     "open": sum(i["status"] == "open" for i in items), "code_checked": changed is not None}
+        self._log(r, f"outcome: PR {r.outcome['pr_state']}; {r.outcome['addressed']} addressed in the code, "
+                     f"{r.outcome['resolved']} resolved without a change there, "
                      f"{r.outcome['replied']} replied to, {r.outcome['open']} still open")
         self._write_report(r)
         self.store.save(r)
         return r.outcome
+
+    def _code_changed(self, r: Review, items: list[dict], window: int = 3) -> dict | None:
+        """{(path, line): did later commits on the PR change the lines around that comment?} by
+        fetching the PR's current head into the review's checkout and diffing it against the commit
+        the review was on. None when there's no checkout to diff in."""
+        repo = self.store.dir(r) / "repo"
+        if not (repo / ".git").exists() or not r.repo.get("head_sha"):
+            return None
+        try:
+            self._forge(r).fetch_pr(repo, r.repo["number"], r.pr.get("base_ref") or r.repo.get("base_branch", "main"))
+            now = git(repo, "rev-parse", "refs/remotes/pr/head").strip()
+        except Exception:  # noqa: BLE001 - the PR's branch may be gone after a merge
+            return None
+        out = {}
+        for i in items:
+            if not i.get("path") or not i.get("line"):
+                continue
+            if now == r.repo["head_sha"]:
+                out[(i["path"], i["line"])] = False
+                continue
+            diff = git(repo, "diff", "-U0", r.repo["head_sha"], now, "--", i["path"])
+            lo, hi = i["line"] - window, i["line"] + window
+            hit = False
+            for m in re.finditer(r"^@@ -(\d+)(?:,(\d+))? \+", diff, re.M):
+                start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                end = start + max(n, 1) - 1      # n == 0: an insertion after line `start`
+                if start <= hi and end >= lo:
+                    hit = True
+                    break
+            out[(i["path"], i["line"])] = hit
+        return out
 
     def refresh_voice(self) -> dict:
         """Re-learn your voice from your recent GitHub PR comments (keeps your notes)."""
@@ -1117,7 +1155,9 @@ def report_md(r: Review) -> str:
         L.append("What your edits taught it: " + json.dumps(r.learned))
     if r.outcome:
         o = r.outcome
-        L += ["", "## What happened after posting", "", f"PR {o['pr_state']}; {o['resolved']} resolved, "
+        L += ["", "## What happened after posting", "", f"PR {o['pr_state']}; "
+              + (f"{o['addressed']} addressed in the code, " if o.get("addressed") is not None else "")
+              + f"{o['resolved']} resolved, "
               f"{o['replied']} replied to, {o['open']} still open (checked {time.strftime('%Y-%m-%d %H:%M', time.localtime(o['checked']))})"]
     L += ["", "## Review text" + (" (as posted)" if r.posted else " (to be posted)"), "", body or "(no body)", ""]
     for c in inline:

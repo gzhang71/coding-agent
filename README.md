@@ -393,7 +393,13 @@ The stages, in order:
     a dropped `not`, True/False). A mutation is kept only if the tests catch it, and the test files
     that catch it are held out of the PR, so the PR's tests pass and the bug must be found by
     reading. The cases use the review benchmark's format. Real posted reviews add a smaller,
-    off-policy term: comments resolved +1, replied to +½, left open −½, centred and weighted 0.3.
+    off-policy term: a comment whose code changed afterwards (the PR's later commits touched the
+    lines within 3 of it) +1, replied to +½, resolved with no change there +¼ (often "won't fix"),
+    left open −½; centred and weighted 0.3.
+16. **`rl-outcomes`** (`student-train --job-outcomes runs/web`): the coding agent's own PRs from the
+    web app. Each run saves the agent's episode (`trajectory-<bug>-fix.json`, plus `-revision`), and
+    the server checks the PRs every 30 minutes. A merged PR is +1 and one closed without merging is
+    −1; the rewards are centred and weighted 0.3, as an off-policy second `--data` file for train-rl.
 
 **Promoting a new adapter** (`repo-fix promote`, no model calls). A deployed adapter becomes the
 default only if it passes held-out checks; before this, switching was a hand edit of
@@ -457,7 +463,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 |---|---|
 | Clean and split | `audit` (validation, flakiness, dedup incl. semantic, leakage, secrets/PII), `split`, `eval-set` |
 | Training data | `distill`, `mix`, `sft-mix`, `aux-tasks`, `prefs`, `augment`, `onpolicy-distill`, `difficulty-weights` |
-| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote` |
+| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote`, `rl-outcomes` |
 | Retrieval | `retrieval-index`, `retrieve` (hybrid TF-IDF + embeddings) |
 | Training | `distill-signal`, `token-distill`, `export-chat-ft`, `fireworks-deploy`, `student-train` |
 
