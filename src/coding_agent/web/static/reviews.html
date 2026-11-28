@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coding Agent · Reviews</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>Coding Agent</h1>
+  <nav><a href="/">Fix bugs</a><a href="/reviews" class="on">Review PRs</a></nav>
+  <div class="pills" id="pills"></div>
+</header>
+<div id="offline" class="offline" hidden>Can't reach the server. Retrying… (is <code>repo-fix serve</code> running?)</div>
+<div class="layout">
+  <aside>
+    <a class="btn wide primary" href="#/new">+ New review</a>
+    <a class="btn wide" href="#/voice" style="margin-top:8px">Your review voice</a>
+    <h2>Reviews</h2>
+    <div id="list"><div class="empty">No reviews yet</div></div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function setOffline(on) { $("#offline").hidden = !on; }
+const api = async (path, opts = {}) => {
+  let r;
+  try { r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts}); }
+  catch (e) { const err = new Error("can't reach the server"); err.offline = true; setOffline(true); throw err; }
+  setOffline(false);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const err = new Error(data.error || r.statusText); err.status = r.status; throw err; }
+  return data;
+};
+const post = (path, body = {}) => api(path, {method: "POST", body: JSON.stringify(body)});
+const ACTIVE = new Set(["queued", "fetching", "cloning", "setup", "profiling", "checking", "reviewing", "editing", "posting"]);
+const LABEL = {queued: "queued", fetching: "fetching PR", cloning: "cloning", setup: "installing deps", profiling: "conventions",
+  checking: "running checks", reviewing: "reviewing", editing: "voice pass", posting: "posting", posted: "posted",
+  ready: "waiting for you", stale: "stale", failed: "failed", cancelled: "cancelled", APPROVE: "approve", COMMENT: "comment"};
+const badge = s => `<span class="badge b-${esc(s)}">${esc(LABEL[s] || s)}</span>`;
+const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+let CONFIG = null, current = null, pollTimer = null, events = [], lastSeq = 0, lastSig = null, editing = false, confirming = null;
+function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
+function alertInline(msg) { const d = document.createElement("div"); d.className = "error"; d.textContent = msg; $("#main").prepend(d); setTimeout(() => d.remove(), 8000); }
+
+async function loadConfig() {
+  CONFIG = await api("/api/config");
+  $("#pills").innerHTML = `<span class="pill ${CONFIG.backend === "docker" ? "ok" : "bad"}">sandbox: ${esc(CONFIG.backend)}</span>
+    <span class="pill ${CONFIG.github_auth ? "ok" : "bad"}">${CONFIG.github_auth ? "GitHub connected" : "GitHub not connected"}</span>`;
+}
+async function loadList() {
+  const rs = await api("/api/reviews");
+  $("#list").innerHTML = rs.length ? rs.map(r => `
+    <a class="joblink ${current === r.id ? "active" : ""}" href="#/review/${esc(r.id)}">
+      <div class="slug">${esc(r.repo.slug)}#${esc(r.repo.number)}</div>
+      <div class="meta">${badge(r.status)}${r.decision && r.decision.event ? badge(r.decision.event) : ""}<span>${ago(r.created)}</span></div>
+    </a>`).join("") : `<div class="empty">No reviews yet</div>`;
+}
+
+// ---- new review --------------------------------------------------------------------------------
+function renderNew(prefill = {}) {
+  current = null; stopPoll();
+  const models = CONFIG.models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
+  $("#main").innerHTML = `
+  <div class="card">
+    <h2 style="margin:0 0 4px;font-size:20px">Review a pull request</h2>
+    <div class="hint">The agent checks out the PR, runs CI-style checks in the sandbox (tests and the repo's lint rules, base vs PR), reads the change, and writes a review in your voice. It approves only when every low-risk check passes; otherwise it comments. It never requests changes on its own. Every review keeps a record of what it checked and why it decided.</div>
+    <form id="f">
+      <label for="pr_url">Pull request URL</label>
+      <input class="big" id="pr_url" type="text" placeholder="https://github.com/owner/repo/pull/123" autocomplete="off" required value="${esc(prefill.pr_url || "")}">
+      <div class="row">
+        <div><label for="model">Model</label><select id="model">${models}</select></div>
+      </div>
+      <label>When the review is written</label>
+      <div class="checks">
+        <label><input type="radio" name="mode" value="auto" checked> Post it automatically</label>
+        <label><input type="radio" name="mode" value="draft"> Let me check it first <span class="hint">(you can edit the text, then press Post)</span></label>
+        <label style="margin-top:8px"><input type="checkbox" id="auto_approve" checked> Approve when every low-risk check passes <span class="hint">(small, CI green, no new test failures or lint violations, no sensitive files, no blocking comments, reviewer says low risk)</span></label>
+      </div>
+      <details>
+        <summary>Advanced</summary>
+        <div class="checks" style="margin-top:10px">
+          <label><input type="checkbox" id="run_tests" checked> Run the tests in the sandbox, base vs PR</label>
+          <label><input type="checkbox" id="profile" checked> Use the repo's conventions (lint, format, type checks)</label>
+        </div>
+        <label for="test_cmd">Test command</label><input id="test_cmd" type="text" value="${esc(CONFIG.default_test_cmd)}">
+        <label for="setup_cmd">Setup command <span class="hint">(optional)</span></label><textarea id="setup_cmd" placeholder="pip install -e '.[test]'"></textarea>
+        <div class="row">
+          <div><label for="max_lines">Low-risk max lines</label><input id="max_lines" type="number" min="1" value="200"></div>
+          <div><label for="max_files">Low-risk max files</label><input id="max_files" type="number" min="1" value="10"></div>
+          <div><label for="max_steps">Max agent steps</label><input id="max_steps" type="number" min="5" max="150" value="40"></div>
+        </div>
+      </details>
+      <div style="margin-top:18px;display:flex;gap:12px;align-items:center">
+        <button class="primary" type="submit" id="go">Review</button>
+        <span class="hint">${CONFIG.github_auth ? "Reviews are posted with your GitHub login." : "GitHub isn't connected: run <code>gh auth login</code> first."}</span>
+      </div>
+      <div id="err"></div>
+    </form>
+  </div>`;
+  $("#f").onsubmit = async e => {
+    e.preventDefault();
+    const body = {pr_url: $("#pr_url").value.trim(), model: $("#model").value,
+      mode: document.querySelector("input[name=mode]:checked").value, auto_approve: $("#auto_approve").checked,
+      run_tests: $("#run_tests").checked, profile: $("#profile").checked, test_cmd: $("#test_cmd").value.trim(),
+      setup_cmd: $("#setup_cmd").value.trim() || null, max_lines: +$("#max_lines").value, max_files: +$("#max_files").value,
+      max_steps: +$("#max_steps").value};
+    $("#go").disabled = true;
+    try { const r = await post("/api/reviews", body); location.hash = `#/review/${r.id}`; }
+    catch (err) { $("#err").innerHTML = `<div class="error">${esc(err.message)}</div>`; $("#go").disabled = false; }
+  };
+  $("#pr_url").focus();
+  loadList().catch(() => {});
+}
+
+// ---- voice -------------------------------------------------------------------------------------
+async function renderVoice() {
+  current = null; stopPoll();
+  const v = await api("/api/voice");
+  const st = v.stats || {};
+  $("#main").innerHTML = `
+  <div class="card">
+    <h2 style="margin:0 0 4px;font-size:20px">Your review voice</h2>
+    <div class="hint">Reviews are written to sound like you: the reviewer sees your own past PR comments as examples, plus these notes. Anything that still reads like AI (em dashes, praise padding, "It's worth noting", headings…) gets rewritten before posting.</div>
+    <div class="summary" style="margin-top:14px">
+      <div class="stat"><b>${st.n || 0}</b>samples${v.login ? ` from ${esc(v.login)}` : ""}</div>
+      ${st.n ? `<div class="stat"><b>${st.median_words}</b>words per comment</div><div class="stat"><b>${Math.round((st.lowercase_start || 0) * 100)}%</b>lowercase starts</div>` : ""}
+      <div class="grow"></div>
+      <button id="refresh">Re-learn from my GitHub comments</button>
+    </div>
+    ${v.fetched ? `<div class="hint" style="margin-top:6px">Last fetched ${ago(v.fetched)}.</div>` : `<div class="hint" style="margin-top:6px">Not fetched yet. If you have few PR comments on GitHub, add a few samples by hand below.</div>`}
+    <div id="verr"></div>
+    <label for="notes">Style notes</label>
+    <textarea class="prose" id="notes" style="min-height:130px">${esc(v.notes)}</textarea>
+    <label>Samples <span class="hint">(how you write PR comments; used as examples)</span></label>
+    <div id="samples">${(v.samples || []).map((s, i) => `<div class="sample"><span>${esc(s)}</span><button data-rm="${i}">Remove</button></div>`).join("") || `<div class="hint">None yet.</div>`}</div>
+    <label for="add">Add a sample</label>
+    <textarea class="prose" id="add" style="min-height:60px" placeholder="e.g. nit: can we name this parse_price? took me a sec to see what it does"></textarea>
+    <div style="margin-top:14px"><button class="primary" id="save">Save</button> <span class="hint" id="saved"></span></div>
+  </div>`;
+  let samples = [...(v.samples || [])];
+  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { samples.splice(+b.dataset.rm, 1); b.parentElement.remove(); });
+  $("#save").onclick = async () => {
+    const add = $("#add").value.trim();
+    if (add) samples = [add, ...samples];
+    await post("/api/voice", {notes: $("#notes").value, samples});
+    renderVoice();
+  };
+  $("#refresh").onclick = async () => {
+    $("#refresh").disabled = true; $("#refresh").textContent = "Fetching…";
+    try { await post("/api/voice/refresh"); renderVoice(); }
+    catch (err) { $("#verr").innerHTML = `<div class="error">${esc(err.message)}</div>`; $("#refresh").disabled = false; $("#refresh").textContent = "Re-learn from my GitHub comments"; }
+  };
+}
+
+// ---- one review --------------------------------------------------------------------------------
+async function openReview(id) {
+  if (current !== id) { current = id; events = []; lastSeq = 0; lastSig = null; editing = false; confirming = null; $("#main").innerHTML = `<div class="empty">Loading…</div>`; }
+  stopPoll();
+  try {
+    const r = await api(`/api/reviews/${encodeURIComponent(id)}?since=${lastSeq}`);
+    if (current !== id) return;
+    events = events.concat(r.events).slice(-2000);
+    if (events.length) lastSeq = events[events.length - 1].seq;
+    const sig = JSON.stringify({...r, events: lastSeq});
+    if (sig !== lastSig && !editing) { lastSig = sig; renderReview(r); }
+    pollTimer = setTimeout(() => openReview(id), ACTIVE.has(r.status) ? 1500 : 8000);
+    loadList().catch(() => {});
+  } catch (err) {
+    if (current !== id) return;
+    if (err.offline) { pollTimer = setTimeout(() => openReview(id), 3000); return; }
+    $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.status === 404 ? "This review doesn't exist (it may have been removed)." : err.message)}</div></div>`;
+  }
+}
+
+function stepper(r) {
+  const order = ["fetching", "cloning", "setup", "profiling", "checking", "reviewing", "editing", "posting"];
+  const names = {fetching: "Fetch PR", cloning: "Clone", setup: "Environment", profiling: "Conventions", checking: "Checks",
+    reviewing: "Review", editing: "Your voice", posting: r.config.mode === "draft" ? "You check & post" : "Post"};
+  const list = order.filter(s => (s !== "setup" || CONFIG.backend === "docker") && (s !== "profiling" || r.config.profile));
+  const done = r.status === "posted";
+  let idx = list.indexOf(r.status);
+  if (["ready", "stale"].includes(r.status)) idx = list.indexOf("posting");
+  if (["failed", "cancelled"].includes(r.status)) idx = Math.max(0, list.indexOf(lastStage(r, list)));
+  const bad = ["failed", "cancelled", "stale"].includes(r.status);
+  return `<div class="stepper">${list.map((s, i) => `<div class="stage ${done || i < idx ? "done" : i === idx ? (bad ? "bad" : "now") : ""}">${names[s]}</div>`).join("")}</div>`;
+}
+function lastStage(r, list) {
+  if (r.decision && r.decision.event) return "posting";
+  if (r.comments && r.comments.length || r.summary) return "editing";
+  if (r.signals && r.signals.ci) return "reviewing";
+  if (r.repo && r.repo.head_sha) return list.includes("setup") ? "setup" : "checking";
+  return r.pr && r.pr.title ? "cloning" : "fetching";
+}
+
+function signalsCard(r) {
+  const s = r.signals || {}, ci = s.ci, t = s.tests, lint = s.lint;
+  if (!ci && !t) return "";
+  const ciRows = ci && ci.checks.length ? `<ul>${ci.checks.map(c => `<li>${c.state === "success" ? "✓" : c.state === "failure" ? "✗" : "•"} ${esc(c.name)} <span class="hint">${esc(c.state)}</span></li>`).join("")}</ul>` : "";
+  return `<div class="card conv"><h3 style="margin:0;font-size:15px">What was checked</h3>
+    <div class="grp">CI</div>${ci ? (ci.checks.length ? ciRows : `<div class="hint">No CI checks on this commit.</div>`) : ""}
+    <div class="grp">Tests (sandbox, base vs PR)</div>
+    <div style="font-size:13px">${!t ? "" : t.skipped ? "Skipped." : !t.ran ? "Couldn't run the suite." :
+      `${t.head_passed} passed, ${t.head_failed} failing on the PR. New failures: ${t.new_failures.length ? t.new_failures.map(esc).join(", ") : "none"}. Fixed by the PR: ${t.fixed.length ? t.fixed.map(esc).join(", ") : "none"}.`}</div>
+    ${lint && lint.checks && lint.checks.length ? `<div class="grp">Repo checks on changed files</div><ul>${lint.checks.map(c => `<li>${esc(c.name)}: ${c.n_new ? `<span style="color:var(--bad)">${c.n_new} new</span><ul>${c.new.slice(0, 8).map(v => `<li><code>${esc(v)}</code></li>`).join("")}</ul>` : "no new violations"}</li>`).join("")}</ul>` : ""}
+    ${r.checked && r.checked.length ? `<div class="grp">The reviewer looked at</div><ul>${r.checked.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+
+function commentsCard(r) {
+  if (!r.summary && !(r.comments || []).length) return "";
+  const canEdit = r.status === "ready";
+  const sevChip = s => `<span class="chip sev-${esc(s)}">${esc(s)}</span>`;
+  const cm = (c, i) => `<div class="cmt">
+      <div style="display:flex;gap:8px;align-items:center">${sevChip(c.severity)}
+        <span class="where">${esc(c.path)}${c.line ? ":" + esc(c.line) : ""}</span>
+        <span class="hint">${c.inline ? "inline" : "not on a changed line: goes in the review body"}</span>
+        ${canEdit && editing ? `<label class="hint" style="margin:0 0 0 auto;display:flex;gap:4px;font-weight:400"><input type="checkbox" data-drop="${i}"> drop</label>` : ""}</div>
+      ${canEdit && editing ? `<textarea class="prose" data-body="${i}" style="min-height:60px;margin-top:6px">${esc(c.body)}</textarea>` : `<div class="text">${esc(c.body)}</div>`}
+      ${(c.tells || []).length ? `<div class="tell">reads like AI: ${c.tells.map(esc).join(", ")}</div>` : ""}
+    </div>`;
+  const posted = r.posted;
+  return `<div class="card">
+    <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font-size:15px">${posted ? "What was posted" : "Review text"}</h3>
+      <span class="hint">${r.voice && r.voice.tells_before ? `${r.voice.tells_before} AI giveaway(s) found${r.voice.edited ? `, rewritten (${r.voice.tells_after} left)` : ""}` : "reads clean"}</span>
+      <div class="grow" style="flex:1"></div>
+      ${canEdit ? (editing ? `<button id="cancelEdit">Discard edits</button><button class="primary" id="saveEdit">Save edits</button>` : `<button id="edit">Edit</button>`) : ""}</div>
+    <div class="grp" style="margin-top:12px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px">Review body</div>
+    ${canEdit && editing ? `<textarea class="prose" id="summary" style="margin-top:6px">${esc(r.summary)}</textarea>` : `<div class="text summarytext">${esc(posted ? posted.body : r.summary) || "<span class='hint'>(empty)</span>"}</div>`}
+    ${(r.comments || []).map(cm).join("")}
+  </div>`;
+}
+
+function decisionCard(r) {
+  if (!r.decision || !r.decision.event) return "";
+  const rules = (r.risk && r.risk.rules) || [];
+  const canEdit = r.status === "ready" && editing;
+  return `<div class="card">
+    <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0;font-size:15px">Decision</h3>
+      ${canEdit ? `<select id="event" style="width:auto"><option value="COMMENT" ${r.decision.event === "COMMENT" ? "selected" : ""}>Comment</option><option value="APPROVE" ${r.decision.event === "APPROVE" ? "selected" : ""}>Approve</option></select>` : badge(r.decision.event)}
+      <span class="hint">${esc(r.decision.why)}</span></div>
+    ${r.posted ? `<div style="margin-top:8px">Posted ${ago(r.posted.at)}: <a href="${esc(r.posted.url)}" target="_blank" rel="noopener">${esc(r.posted.url)}</a></div>` : ""}
+    <table class="rules">${rules.map(x => `<tr><td class="${x.ok ? "ok" : "no"}">${x.ok ? "✓" : "✗"}</td><td>${esc(x.rule)}</td><td class="d">${esc(x.detail)}</td></tr>`).join("")}</table>
+    ${r.risk && r.risk.reasons && r.risk.reasons.length ? `<div class="grp" style="margin-top:12px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase">Reviewer's risk notes (${esc(r.risk.level)})</div><ul style="font-size:13px;margin:6px 0 0;padding-left:18px">${r.risk.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+
+function renderReview(r) {
+  const logEl = $("#log"); const atBottom = !logEl || logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20;
+  const pr = r.pr || {};
+  $("#main").innerHTML = `
+  <div class="card">
+    <div class="jobhead">
+      <div><h2>${pr.title ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">${esc(r.repo.slug)}#${esc(r.repo.number)}</a> ${esc(pr.title)}` : esc(r.config.pr_url)}</h2>
+        <div class="sub">${pr.author ? `by ${esc(pr.author)} · ${esc(pr.head_ref)} → ${esc(pr.base_ref)} · +${pr.additions}/−${pr.deletions} in ${(pr.files || []).length} file(s) · ` : ""}${esc(r.config.model)} · ${r.config.mode === "draft" ? "check first" : "auto-post"} · started ${ago(r.created)}</div></div>
+      <div class="actions">${badge(r.status)}
+        ${r.status === "ready" || (r.status === "failed" && r.decision && r.decision.event && !r.posted) ? `<button class="${confirming === "post" ? "confirm" : "primary"}" id="post">${confirming === "post" ? `Confirm: post ${esc((r.decision.event || "").toLowerCase())} on GitHub` : "Post review"}</button>` : ""}
+        ${ACTIVE.has(r.status) ? `<button class="danger" id="cancel">Cancel</button>` : ""}
+        ${r.decision && r.decision.event ? `<a class="btn" href="/api/reviews/${esc(r.id)}/report.md">Report</a>` : ""}
+        <button id="again">Run again</button>
+        ${ACTIVE.has(r.status) ? "" : `<button class="${confirming === "delete" ? "confirm" : "danger"}" id="del">${confirming === "delete" ? "Confirm: remove" : "Remove"}</button>`}
+      </div>
+    </div>
+    ${stepper(r)}
+    ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
+    ${r.status === "stale" ? `<div class="error">The PR got new commits after this review, so it wasn't posted. Run it again.</div>` : ""}
+  </div>
+  ${r.intent ? `<div class="card"><h3 style="margin:0 0 6px;font-size:15px">What the PR is for</h3><div class="summarytext" style="margin:0">${esc(r.intent)}</div><div class="hint" style="margin-top:6px">For your notes; not posted.</div></div>` : ""}
+  ${decisionCard(r)}
+  ${commentsCard(r)}
+  ${signalsCard(r)}
+  <div class="card"><h3 style="margin:0 0 10px;font-size:15px">Process</h3>
+    <div class="log" id="log">${events.map(e => `<div><span class="t">${clock(e.t)}</span>${esc(e.msg)}</div>`).join("") || `<div class="t">waiting…</div>`}</div></div>`;
+  const lg = $("#log"); if (atBottom) lg.scrollTop = lg.scrollHeight;
+  const on = (sel, fn) => { const el = $(sel); if (el) el.onclick = fn; };
+  on("#cancel", async () => { await post(`/api/reviews/${r.id}/cancel`); openReview(r.id); });
+  on("#again", () => { location.hash = "#/new"; setTimeout(() => { $("#pr_url").value = r.config.pr_url; }, 0); });
+  on("#post", async () => {
+    if (confirming !== "post") { confirming = "post"; return renderReview(r); }
+    confirming = null;
+    try { await post(`/api/reviews/${r.id}/post`); } catch (err) { alertInline(err.message); }
+    openReview(r.id);
+  });
+  on("#del", async () => {
+    if (confirming !== "delete") { confirming = "delete"; return renderReview(r); }
+    confirming = null;
+    try { await post(`/api/reviews/${r.id}/delete`); current = null; stopPoll(); location.hash = "#/new"; loadList().catch(() => {}); }
+    catch (err) { alertInline(err.message); }
+  });
+  on("#edit", () => { editing = true; renderReview(r); });
+  on("#cancelEdit", () => { editing = false; renderReview(r); });
+  on("#saveEdit", async () => {
+    const comments = r.comments.map((c, i) => ({index: i, body: $(`[data-body="${i}"]`).value, drop: $(`[data-drop="${i}"]`).checked}));
+    try {
+      await post(`/api/reviews/${r.id}/edit`, {summary: $("#summary").value, comments, event: $("#event") ? $("#event").value : undefined});
+      editing = false; lastSig = null; openReview(r.id);
+    } catch (err) { alertInline(err.message); }
+  });
+}
+
+function route() {
+  const m = location.hash.match(/^#\/review\/([\w-]+)/);
+  if (m) openReview(m[1]); else if (location.hash === "#/voice") renderVoice().catch(err => alertInline(err.message)); else renderNew();
+}
+window.addEventListener("hashchange", route);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && confirming) { confirming = null; lastSig = null; if (current) openReview(current); } });
+function start() {
+  loadConfig().then(() => { route(); loadList().catch(() => {}); setInterval(() => { if (!current) loadList().catch(() => {}); }, 10000); })
+    .catch(err => { if (err.offline) { setTimeout(start, 3000); return; } $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.message)}</div></div>`; });
+}
+start();
+</script>
+</body>
+</html>

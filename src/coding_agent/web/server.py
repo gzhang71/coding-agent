@@ -19,6 +19,17 @@ API
   POST /api/jobs/<id>/bugs/<bug>/approve   fix a finding left for review, then open its PR
   POST /api/jobs/<id>/bugs/<bug>/dismiss   drop a finding left for review
   GET  /api/jobs/<id>/bugs/<bug>/patch     the fix as a .patch file
+  Reviews (separate page at /reviews; see review.py):
+  GET  /api/reviews                        review summaries
+  POST /api/reviews         {pr_url,...}   start a review (ReviewConfig fields)
+  GET  /api/reviews/<id>?since=<seq>       review state + events after seq
+  GET  /api/reviews/<id>/report.md         the record of the review
+  POST /api/reviews/<id>/post              post a review waiting in draft mode
+  POST /api/reviews/<id>/edit              {summary?, comments?: [{index, body?, drop?}], event?}
+  POST /api/reviews/<id>/cancel | /delete
+  GET  /api/voice                          your review voice (samples, stats, notes)
+  POST /api/voice           {notes?, samples?}   edit it
+  POST /api/voice/refresh                  re-learn it from your recent GitHub PR comments
   GET  /api/profiles/<owner/repo>          a repo's conventions profile (checks, rules, your rules)
   POST /api/profiles/<owner/repo>/rules    {rules: "one per line"} replace your rules for the repo
 """
@@ -36,6 +47,7 @@ from urllib.parse import parse_qs, urlparse
 from .forge import github_token
 from .jobs import DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
 from .profile import parse_user_rules
+from .review import ReviewConfig, ReviewRunner, ReviewStore
 
 STATIC = Path(__file__).parent / "static"
 MODELS = [("claude-opus-5-5", "Claude Opus 5.5 (teacher)"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -43,7 +55,7 @@ MODELS = [("claude-opus-5-5", "Claude Opus 5.5 (teacher)"), ("claude-sonnet-5-5"
 log = logging.getLogger(__name__)
 
 
-def make_handler(runner: JobRunner):
+def make_handler(runner: JobRunner, reviews: ReviewRunner):
     store = runner.store
 
     class Handler(BaseHTTPRequestHandler):
@@ -93,6 +105,27 @@ def make_handler(runner: JobRunner):
             path = u.path.rstrip("/") or "/"
             if path in ("/", "/index.html"):
                 return self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/app.css":
+                return self._send(200, (STATIC / "app.css").read_bytes(), "text/css; charset=utf-8")
+            if path in ("/reviews", "/reviews.html"):
+                return self._send(200, (STATIC / "reviews.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/api/reviews":
+                return self._json([r.to_dict(full=False) for r in reviews.store.list()])
+            if path == "/api/voice":
+                return self._json(reviews.voice.get())
+            m = re.fullmatch(r"/api/reviews/([\w-]+)(/report\.md)?", path)
+            if m:
+                rv = reviews.store.get(m.group(1))
+                if rv is None:
+                    return self._err(404, "no such review")
+                if m.group(2):
+                    f = reviews.store.dir(rv) / "report.md"
+                    if not f.exists():
+                        return self._err(404, "no report yet")
+                    return self._send(200, f.read_bytes(), "text/markdown; charset=utf-8",
+                                      {"Content-Disposition": f'attachment; filename="review-{rv.id}.md"'})
+                since = int(parse_qs(u.query).get("since", ["0"])[0] or 0)
+                return self._json(rv.to_dict(since=since))
             if path == "/api/config":
                 return self._json({"models": [{"id": m, "label": l} for m, l in MODELS],
                                    "default_test_cmd": DEFAULT_TEST_CMD, "backend": runner.backend,
@@ -127,6 +160,41 @@ def make_handler(runner: JobRunner):
                 body = self._body()
             except (ValueError, json.JSONDecodeError) as e:
                 return self._err(400, f"bad request: {e}")
+            if path == "/api/reviews":
+                try:
+                    rv = reviews.submit(ReviewConfig.from_dict(body))
+                except (ValueError, TypeError) as e:
+                    return self._err(400, str(e))
+                return self._json(rv.to_dict(), 201)
+            if path == "/api/voice":
+                v = reviews.voice.get()
+                if "notes" in body:
+                    v["notes"] = str(body["notes"])[:4000]
+                if "samples" in body:
+                    v["samples"] = [str(x)[:400] for x in body["samples"] or []]
+                return self._json(reviews.voice.put(v))
+            if path == "/api/voice/refresh":
+                try:
+                    return self._json(reviews.refresh_voice())
+                except Exception as e:  # noqa: BLE001 - token missing, GitHub down...
+                    return self._err(400, f"couldn't fetch your comments from GitHub: {e}")
+            m = re.fullmatch(r"/api/reviews/([\w-]+)/(post|edit|cancel|delete)", path)
+            if m:
+                rv = reviews.store.get(m.group(1))
+                if rv is None:
+                    return self._err(404, "no such review")
+                try:
+                    if m.group(2) == "post":
+                        reviews.post(rv)
+                    elif m.group(2) == "edit":
+                        reviews.edit(rv, body.get("summary"), body.get("comments"), body.get("event"))
+                    elif m.group(2) == "cancel":
+                        reviews.cancel(rv)
+                    else:
+                        reviews.delete(rv)
+                except (ValueError, TypeError) as e:
+                    return self._err(400, str(e))
+                return self._json({"ok": True} if m.group(2) == "delete" else rv.to_dict())
             if path == "/api/jobs":
                 if not body.get("repo_url"):
                     return self._err(400, "repo_url is required")
@@ -200,9 +268,11 @@ def make_handler(runner: JobRunner):
 
 
 def serve(host: str = "127.0.0.1", port: int = 8765, jobs_dir: str = "runs/web", backend: str = "docker",
-          runner: JobRunner | None = None) -> ThreadingHTTPServer:
+          runner: JobRunner | None = None, reviews: ReviewRunner | None = None) -> ThreadingHTTPServer:
     runner = runner or JobRunner(JobStore(Path(jobs_dir)), backend=backend)
-    httpd = ThreadingHTTPServer((host, port), make_handler(runner))
+    reviews = reviews or ReviewRunner(ReviewStore(runner.store.root / "reviews"), backend=runner.backend,
+                                      profiles=runner.profiles)
+    httpd = ThreadingHTTPServer((host, port), make_handler(runner, reviews))
     httpd.daemon_threads = True
     return httpd
 

@@ -7,6 +7,18 @@ Accuracy is "resolved" on the 100 seed demos unless stated; per-instance results
 
 ## [Unreleased]: web app (`repo-fix serve`)
 
+**Implemented 2026-11-28, PR review agent** (`web/review.py`, `web/voice.py`, page `/reviews`; tested
+offline with a fake GitHub and scripted agents, not yet against a real model or PR):
+- Takes a GitHub PR URL; checks CI, runs tests and the repo's conventions checks base vs PR in the
+  sandbox, then a reviewer agent writes intent, comments and a risk rating in the user's voice.
+- Voice: learned from the user's past GitHub PR comments plus editable notes; AI tells (em dashes,
+  praise padding, filler phrases, headings) are detected and rewritten by an editor agent.
+- Approves only when the reviewer says low risk and 9 hard rules pass (open/not draft/not own PR,
+  size, no sensitive files, CI green, no new test failures or lint violations, no blocking
+  comments); otherwise comments. Never requests changes. Won't post if the PR got new commits.
+- Auto-post (default) or draft mode with editing; each review keeps a record (intent, checks,
+  findings, rule table, decision, exact text posted) in the UI and as report.md.
+
 **Implemented 2026-11-28** (tested offline with scripted agents; the new agents haven't run
 against a paid model yet):
 - **Describe a bug:** an optional box on the new-run form; the job fixes only that bug, with the

@@ -185,6 +185,14 @@ For `serve`:
 6. **Open PRs:** it opens a PR per fix after you review it, or automatically for verified fixes.
    If your token can't push to the repo, it pushes to a fork.
 
+**Review PRs** (`/reviews` on the same server): paste a GitHub PR URL. It checks CI, runs the tests
+and the repo's checks base vs PR, and a reviewer agent writes a review in your voice (learned from
+your past PR comments; edit it under "Your review voice"). It approves only when the reviewer says
+low risk and every hard rule passes (small, CI green, no new failures or lint violations, no
+sensitive files, no blocking comments, not your own PR); otherwise it comments. Choose "post
+automatically" or "let me check it first"; each review keeps a record (intent, checks, rule table,
+decision, exact text posted) you can download as `report.md`.
+
 The server listens on localhost only. Anyone who can reach it can push with your credentials.
 
 ## Evaluate

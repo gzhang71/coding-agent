@@ -37,6 +37,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -45,8 +46,8 @@ from ..agent import run_agent
 from ..env import RepoEnv
 from ..pipeline.parallel import pmap
 from .analysis import bug_report, find_bugs, review_bug
-from .profile import (ProfileStore, baseline, build_profile, changed_files, compare, config_fingerprint,
-                      conventions_text, install_script, lint_feedback, parse_user_rules, run_check, targets)
+from .profile import (ProfileStore, baseline, build_profile, changed_files, config_fingerprint, conventions_text,
+                      gate, install_script, lint_feedback, parse_user_rules)
 from .forge import ForgeError, LocalForge, RepoRef, git, make_forge, parse_repo_url
 
 DEFAULT_TEST_CMD = "python -m pytest -q -p no:cacheprovider"
@@ -607,23 +608,13 @@ class JobRunner:
             self._log(job, f"tool install failed: {str(e)[:300]}")
 
     def _gate(self, job: Job, patch: str) -> dict:
-        checks = job.profile.get("checks") or []
-        files = changed_files(patch)
-        per = [(c, t) for c in checks if (t := targets(c, files))]
-        result = {"passed": True, "files": files, "checks": []}
-        if not per:
-            return result
-        timeout = min(job.config.test_timeout, 600)
-        with self._env(job) as env:
-            before = {c["name"]: run_check(env, c, t, timeout) for c, t in per}
-        with self._env(job) as env:
-            env.apply_patch(patch)
-            after = {c["name"]: run_check(env, c, t, timeout) for c, t in per}
-        for c, t in per:
-            new = compare(c, t, before[c["name"]], after[c["name"]])
-            result["checks"].append({"name": c["name"], "new": new[:50], "n_new": len(new)})
-            result["passed"] &= not new
-        return result
+        @contextmanager
+        def patched():
+            with self._env(job) as env:
+                env.apply_patch(patch)
+                yield env
+        return gate(lambda: self._env(job), patched, job.profile.get("checks") or [], changed_files(patch),
+                    min(job.config.test_timeout, 600))
 
     def _step_logger(self, job: Job, bug: Bug | None = None, label: str = "step"):
         def on_step(i, step):

@@ -247,6 +247,25 @@ def targets(check: dict, files: list[str]) -> list[str]:
     return [f for f in files if any(f.endswith(e) for e in check.get("extensions") or [".py"])]
 
 
+def gate(before_env: Callable, after_env: Callable, checks: list[dict], files: list[str], timeout: int = 600) -> dict:
+    """Run each check on the changed files it covers, once in the "before" tree and once in the
+    "after" tree (`*_env()` return context managers yielding a RepoEnv), and report what's new:
+    {"passed", "files", "checks": [{"name", "new", "n_new"}]}."""
+    per = [(c, t) for c in checks if (t := targets(c, files))]
+    result = {"passed": True, "files": files, "checks": []}
+    if not per:
+        return result
+    with before_env() as env:
+        before = {c["name"]: run_check(env, c, t, timeout) for c, t in per}
+    with after_env() as env:
+        after = {c["name"]: run_check(env, c, t, timeout) for c, t in per}
+    for c, t in per:
+        new = compare(c, t, before[c["name"]], after[c["name"]])
+        result["checks"].append({"name": c["name"], "new": new[:50], "n_new": len(new)})
+        result["passed"] &= not new
+    return result
+
+
 # ---- prompt ------------------------------------------------------------------------------------
 def conventions_text(profile: dict | None) -> str:
     """The block appended to the fixing agent's task. Empty if there's nothing to say."""

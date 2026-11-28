@@ -50,6 +50,17 @@ def parse_repo_url(url: str) -> RepoRef:
     return RepoRef(url)
 
 
+_PR_URL = re.compile(r"^https?://github\.com/(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)/pull/(?P<n>\d+)(?:[/?#].*)?$")
+
+
+def parse_pr_url(url: str) -> tuple[RepoRef, int]:
+    """https://github.com/owner/repo/pull/123[/files...] -> (RepoRef, 123)."""
+    m = _PR_URL.match(url.strip())
+    if not m:
+        raise ValueError(f"not a GitHub pull request URL: {url!r} (expected https://github.com/owner/repo/pull/N)")
+    return RepoRef(f"https://github.com/{m['owner']}/{m['repo']}.git", m["owner"], m["repo"]), int(m["n"])
+
+
 @dataclass
 class PullRequest:
     number: int | None
@@ -140,6 +151,55 @@ class GitHubForge(LocalForge):
             detail = e.read().decode(errors="replace")[:500]
             raise ForgeError(f"GitHub {method} {path} -> {e.code}: {detail}") from None
         return json.loads(raw) if raw else {}
+
+    def graphql(self, query: str, variables: dict | None = None) -> dict:
+        out = self.api("POST", "/graphql", {"query": query, "variables": variables or {}})
+        if out.get("errors"):
+            raise ForgeError(f"GitHub GraphQL: {out['errors'][0].get('message', out['errors'])}")
+        return out.get("data") or {}
+
+    def whoami(self) -> str:
+        return self.api("GET", "/user")["login"]
+
+    # -- pull requests (review agent) ------------------------------------------------------------
+    def pr(self, number: int) -> dict:
+        return self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/pulls/{number}")
+
+    def pr_files(self, number: int, limit: int = 300) -> list[dict]:
+        files, page = [], 1
+        while len(files) < limit:
+            batch = self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/pulls/{number}/files"
+                                    f"?per_page=100&page={page}")
+            files += batch
+            if len(batch) < 100:
+                break
+            page += 1
+        return files[:limit]
+
+    def checks(self, sha: str) -> list[dict]:
+        """CI results for a commit: check runs plus legacy commit statuses, as
+        [{"name", "state": success|failure|pending|neutral|skipped}]."""
+        out = []
+        runs = self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/commits/{sha}/check-runs?per_page=100")
+        for r in runs.get("check_runs", []):
+            state = r.get("conclusion") or "pending" if r.get("status") == "completed" else "pending"
+            state = {"success": "success", "neutral": "neutral", "skipped": "skipped", "pending": "pending"}.get(
+                state, "failure")
+            out.append({"name": r.get("name", "?"), "state": state, "url": r.get("html_url", "")})
+        combined = self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/commits/{sha}/status")
+        for st in combined.get("statuses", []):
+            state = {"success": "success", "pending": "pending"}.get(st.get("state"), "failure")
+            out.append({"name": st.get("context", "?"), "state": state, "url": st.get("target_url") or ""})
+        return out
+
+    def post_review(self, number: int, commit_id: str, body: str, event: str, comments: list[dict]) -> dict:
+        return self.api("POST", f"/repos/{self.ref.owner}/{self.ref.name}/pulls/{number}/reviews",
+                        {"commit_id": commit_id, "body": body, "event": event, "comments": comments})
+
+    def fetch_pr(self, repo: Path, number: int, base_ref: str) -> None:
+        """Fetch the PR head (works for forks) and its base branch into refs/remotes/pr/{head,base}."""
+        git(repo, "fetch", "--quiet", "origin", f"+pull/{number}/head:refs/remotes/pr/head",
+            f"+{base_ref}:refs/remotes/pr/base", token=self.token, askpass_dir=self.workdir)
 
     def repo_info(self) -> dict:
         return self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}")
