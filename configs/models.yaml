@@ -2,15 +2,15 @@
 # harness (repo_fix_agent.agent + grader) before we commit to one. Don't trust published
 # leaderboard numbers for selection; scaffold differences routinely move scores by 10-20 pts.
 #
-# Baselines from the problem statement:
-#   student (third-party pretrained) ~30% resolve rate
-#   teacher (powerful model)         ~60% resolve rate
+# Measured baselines on the 100 seed demos (docs/BASELINE.md):
+#   student nemotron-lightning-3p5-30b-a3b  85/100 (v1); ~87% mean pass@1, current scaffold
+#   teacher claude-opus-5-5                 98/100
 
 student:
   # The model we fine-tune and deploy. Requirements: open weights we're licensed to fine-tune,
   # native tool calling, >=64k context, cheap enough to serve per-repo.
   baseline:
-    name: third-party-pretrained          # the existing ~30% model; keep as the control arm
+    name: third-party-pretrained          # the existing pretrained model; keep as the control arm
   candidates:
     - name: Qwen/Qwen3-Coder-30B-A3B-Instruct
       why: MoE (3B active), fast and cheap to serve; agentic/tool-call tuned; Apache-2.0

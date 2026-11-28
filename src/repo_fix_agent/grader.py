@@ -1,6 +1,6 @@
 """Execution-based grading: a fix counts only if hidden tests flip and nothing regresses.
 
-This is the single source of truth for "success rate" (student ~30%, teacher ~60%),
+This is the single source of truth for "success rate" (see docs/BASELINE.md),
 for rejection-sampling teacher data, and for the RL reward.
 """
 from __future__ import annotations

@@ -7,11 +7,15 @@ it explores the repo, edits code, verifies, and outputs a patch.
 
 | Asset | What we have |
 |---|---|
-| Student | Third-party pretrained model, **~30%** resolve rate |
-| Teacher | Strong model, **~60%** resolve rate (candidates: Claude Opus 5.5, ChatGPT/GPT-5 family) |
+| Student | `nemotron-lightning-3p5-30b-a3b` (Fireworks, 30B MoE / ~3B active): **85/100** on the seed set (v1 scaffold); about **87%** mean pass@1 with the current scaffold (3 samples) |
+| Teacher | `claude-opus-5-5` (effort high): **98/100** on the seed set |
 | Human data | **10,000 engineer demos** (issue → actions → fix) |
 
-**Goal:** a deployable student that closes as much of the 30% → 60% gap as possible, at a fraction
+Measured on the 100 seed demos with the same harness for both (`docs/BASELINE.md`). The seed set is
+near the ceiling for both models, so the 85 → 98 gap understates the gap on harder, less-specified
+issues; harder instances or real engineer demos are needed before using it for decisions.
+
+**Goal:** a deployable student that closes as much of the student → teacher gap as possible, at a fraction
 of the teacher's per-fix cost. **Stretch:** go beyond the teacher on our own repos' distribution,
 using execution feedback.
 

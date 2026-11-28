@@ -4,8 +4,10 @@ Status: proposal for decision. Companion to `docs/DESIGN.md`. All gains below ar
 validate on our own dev split**, not promises. Published numbers from other scaffolds don't
 transfer; `configs/models.yaml` already warns that scaffold differences move scores by 10-20 pts.
 
-Setup recap: student ≈ 30% resolve rate (open-weight 20-32B coder, fine-tunable); teacher ≈ 60%
-(Claude Opus/Sonnet 5.5, GPT-5 family, or open-weight Qwen3-Coder-480B / Kimi-K2 / DeepSeek-V3.1).
+Setup recap (measured on the 100 seed demos, `docs/BASELINE.md`): student `nemotron-lightning-3p5-30b-a3b`
+85/100 (about 87% mean pass@1 with the current scaffold, 91% best-of-3 with the execution reranker);
+teacher `claude-opus-5-5` 98/100. The seed set is too easy to separate the models the way
+harder issues will, so treat these as a ceiling check, not the planning baseline.
 10k engineer demos convertible into `Demo` records (`schema.py`) with hidden tests. Metric:
 `grader.grade().resolved`.
 
@@ -256,16 +258,17 @@ Deliverable: a one-page audit report (counts after each filter, per-repo table) 
 
 ## 4. Phased roadmap
 
-Targets are hypotheses on the cross-repo dev split, measured with our harness. Re-baseline in
-week 2; if the "30%/60%" doesn't reproduce in our scaffold, shift all targets accordingly.
+Targets are hypotheses on the cross-repo dev split, measured with our harness, and are stated
+relative to the phase-0 baselines (student S, teacher T on dev), not as absolute numbers: the
+seed-set baselines (85 / 98) are near the ceiling and won't carry over to harder dev instances.
 
 | Phase | Weeks | Work | Data | Target (hypothesis) | Go / no-go |
 |---|---|---|---|---|---|
-| 0. Audit + baselines | 1-2 | Convert + validate 10k, dedup, split, freeze test; baseline student candidates + teacher; build 3j | 10k demos | Reproduce ~30 / ~60 | Go if ≥60% of demos validate and baselines are within ±5 pts of expected; else fix env builds first |
-| 1. Pilot | 3-4 | 200-instance teacher rollouts (3c), engineer SFT smoke (3a); measure $/resolved per teacher | ~2k engineer + ~500 teacher trajectories | Student 33-38% | Go if SFT ≥ baseline + 3 pts and no format regressions |
-| 2. Full distillation | 5-8 | 3c on all train, 3b on teacher-fail subset, mixing sweep, thought backfill | ~8k engineer + ~15-25k teacher trajectories | 40-48% | Go to RL if gain over phase 1 ≥ 5 pts; if flat, data quality is the bottleneck: re-audit before scaling |
+| 0. Audit + baselines | 1-2 | Convert + validate 10k, dedup, split, freeze test; baseline student candidates + teacher; build 3j | 10k demos | Measure S and T on dev (3+ samples) | Go if ≥60% of demos validate and T − S is large enough to measure (≥ ~10 pts); else add harder instances or fix env builds first |
+| 1. Pilot | 3-4 | 200-instance teacher rollouts (3c), engineer SFT smoke (3a); measure $/resolved per teacher | ~2k engineer + ~500 teacher trajectories | S + 3-8 pts | Go if SFT ≥ baseline + 3 pts and no format regressions |
+| 2. Full distillation | 5-8 | 3c on all train, 3b on teacher-fail subset, mixing sweep, thought backfill | ~8k engineer + ~15-25k teacher trajectories | close ~⅓-½ of the T − S gap | Go to RL if gain over phase 1 ≥ 5 pts; if flat, data quality is the bottleneck: re-audit before scaling |
 | 3. Verifier + best-of-n | 7-9 (parallel) | 3f on all rollouts collected so far | rollouts from phases 1-2 | +3-8 pts best-of-4 over pass@1 | Ship to deployment if cost per resolved < 1/3 of teacher |
-| 4. RL | 9-14 | 3g with curriculum + prefix fallback; 3h bug injection to widen pool | train pool + synthetic | 48-55% pass@1 | Continue if dev rises monotonically and hacking audits are clean |
+| 4. RL | 9-14 | 3g with curriculum + prefix fallback; 3h bug injection to widen pool | train pool + synthetic | close ½-¾ of the gap, pass@1 | Continue if dev rises monotonically and hacking audits are clean |
 | 5. Extras | 12+ | 3d, 3e, 3i as ablations | as above | each must add ≥ 2 pts on dev | Drop any that don't |
 | Milestone eval | end of 2, 4, 5 | Frozen test + human slice | frozen test | — | Report only; never tune on it |
 

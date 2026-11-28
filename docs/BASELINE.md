@@ -29,9 +29,8 @@ Overlap: 84 solved by both; 14 by the teacher only; 1 by the student only (`seed
 
 ## Caveats before using these numbers
 
-1. **This set is too easy to separate the models the way production does.** The motivating numbers
-   were roughly 30% (student) vs 60% (teacher); here they are 85% vs 98%. The seed issues are
-   precise, with repro snippets, and the repos are small. Before the set is used for decisions,
+1. **This set is too easy to separate the models well.** Both are near the ceiling (85% vs 98%):
+   the seed issues are precise, with repro snippets, and the repos are small. Before the set is used for decisions,
    add harder, less-specified instances (multi-file, vague issues, larger repos), or evaluate on
    real engineer demos.
 2. **`seed-002` is a dataset defect:** a hidden test (`test_caller_list_not_mutated`) checks
@@ -150,3 +149,61 @@ output before the model sees it (`env.normalize_observation`). Grading doesn't u
 
 **What to decide with:** a multi-sample run (`--samples 3` or more), or several paired runs now
 that observations are deterministic.
+
+## 2026-11-23: 40 vs 50 steps with 3 samples per instance (measured)
+
+Both runs use the v3 scaffold (repro-only submit gate, notice off), temperature 0.7, 3 samples x
+100 instances, deterministic observations. Runs `20261123-150041-fa6d6b` (40 steps) and
+`20261123-150048-795e40` (50 steps).
+
+| | 40 steps | 50 steps |
+|---|---|---|
+| **Mean pass@1** | **87.3%** | **86.7%** |
+| pass@3 (solved by any sample) | 96% | 96% |
+| Instances solved only sometimes | 20 | 18 |
+| easy / medium / hard | 91 / 87 / 83% | 88 / 90 / 78% |
+| Samples that hit the step limit | 19 | 10 |
+| Samples solved after step 40 | – | 14 |
+| Mean steps | 23.8 | 24.2 |
+| Submitted | 280 / 300 | 289 / 300 |
+| Fireworks calls | 6,655 | 6,309 |
+| Failures: partial fix / broke a passing test / out of steps / wrong fix / error | 20 / 11 / 6 / 0 / 1 | 24 / 10 / 3 / 2 / 1 |
+
+- **No measurable difference.** Paired per instance (50 − 40): −0.5 pts, bootstrap 95% CI
+  [−4.3, +3.3]. 20 instances changed pass rate: 9 up, 11 down.
+- **What the budget does:** step-limit hits roughly halve and 14 samples are solved after step 40,
+  but the gain is offset by more partial and wrong fixes elsewhere, within noise.
+- **Decision:** keep 50 (`student.serving.max_steps`). It costs nothing measurable and removes a
+  failure mode.
+- **The noise floor:** about 1 in 5 instances passes on some samples and fails on others, so
+  single-sample runs move by ±3 points on their own. The student's level with this scaffold is
+  about 87%; the 83–88% spread across v2–v5 is mostly that noise.
+- **Headroom:** pass@3 is 96% vs 87% pass@1. A selector that picks the right one of 3 candidates
+  is worth up to 9 points, more than any scaffold change measured so far.
+- **Main failure is still partial fixes**, then broken passing tests: the two things the shaped RL
+  reward targets.
+
+## 2026-11-23: best-of-3 with the execution reranker (measured)
+
+Same settings as the 50-step run above (temperature 0.7, 50 steps), but per instance 3 candidates
+are sampled and `pipeline/rerank.py` picks one: 0.4 × visible suite passes + 0.4 × fraction of
+the candidates' pooled `scratch_*` repro checks passed + 0.2 × agreement with other candidates.
+Only the chosen patch counts. Run `20261123-161548-23c3ad`. Most candidates were replayed from the
+cache of the 3-sample run (1,196 live calls).
+
+| | single sample (mean pass@1) | best-of-3, chosen | best-of-3, oracle (any candidate) |
+|---|---|---|---|
+| Resolved | 86.7% | **91.0%** | 98.0% |
+| easy / medium / hard | 88 / 90 / 78% | 88 / 91 / 95% | – |
+
+- **+4.3 points over a single sample**, the largest gain measured so far, at 3x the inference
+  (72.8 total steps per instance).
+- **Selection loss 7 points:** in 7 instances a correct candidate existed and the reranker chose a
+  wrong one (`seed-037`, `048`, `053`, `071`, `075`, `077`, `087`).
+- **Why it picks wrong:** every losing choice passed the visible suite and all pooled repro
+  checks. In 3 of them two candidates submitted the same wrong patch and won on agreement. The
+  repro scripts test the symptom in the issue, not the missed edge cases, so the reranker can't
+  tell a partial fix from a full one. These are the same partial-fix and regression instances
+  as in the single-sample failures.
+- **Where to go next:** a better selector (a trained verifier, `verifier-train`, or teacher-written
+  edge-case checks) is worth up to 7 more points; agreement should not outweigh missing coverage.
