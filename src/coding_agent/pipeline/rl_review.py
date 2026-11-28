@@ -9,6 +9,8 @@ reviewer, verifier) against a fake GitHub, so nothing is posted. Per review:
 
     buggy PR   +catch      a non-nit comment lands on the planted bug (review_bench.score)
                false_approve   the review would APPROVE it: the outcome that must never happen
+               off_target  per blocking / suggestion comment that misses every planted bug (capped),
+                           so spraying comments to land a catch doesn't pay
     clean PR   +clean_approve  it would approve
                noise       per blocking / suggestion comment (capped), extra for blocking
     any        unconfirmed  per bug claim the verifier couldn't demonstrate
@@ -48,6 +50,7 @@ class ReviewRewardConfig:
     max_noise: int = 3
     clean_blocking: float = -0.3  # extra per blocking comment on a clean PR
     unconfirmed: float = -0.1     # per bug claim the verifier couldn't demonstrate
+    off_target: float = -0.15     # per blocking / suggestion comment on a buggy PR that misses every planted bug
 
 
 def seeded_reward(case: dict, score: dict, comments: list[dict], cfg: ReviewRewardConfig | None = None
@@ -56,10 +59,14 @@ def seeded_reward(case: dict, score: dict, comments: list[dict], cfg: ReviewRewa
     cfg = cfg or ReviewRewardConfig()
     approved = score.get("event") == "APPROVE"
     unconfirmed = sum(c.get("verified") is False for c in comments)
+    off_target = score.get("off_target") or 0
     bd = {"kind": case["kind"], "approved": approved, "caught": score.get("caught"), "noise": score.get("noise", 0),
-          "blocking": score.get("blocking", 0), "unconfirmed": unconfirmed}
+          "blocking": score.get("blocking", 0), "unconfirmed": unconfirmed, "off_target": off_target}
     if case["kind"] == "buggy":
-        r = (cfg.catch if score.get("caught") else 0.0) + (cfg.false_approve if approved else 0.0)
+        # off-target comments cost something, so spraying comments to land a catch doesn't pay: with the
+        # default weights, the catch is still worth it up to a cap (max_noise) of misses
+        r = ((cfg.catch if score.get("caught") else 0.0) + (cfg.false_approve if approved else 0.0)
+             + cfg.off_target * min(off_target, cfg.max_noise))
     else:
         r = ((cfg.clean_approve if approved else 0.0) + cfg.noise * min(score.get("noise", 0), cfg.max_noise)
              + cfg.clean_blocking * score.get("blocking", 0))

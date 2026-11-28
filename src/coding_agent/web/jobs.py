@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -63,7 +64,7 @@ from ..agent import feature_task, run_agent
 from ..env import RepoEnv, is_test_path, split_patch  # noqa: F401 - re-exported for callers and tests
 from ..pipeline.parallel import pmap
 from .analysis import bug_report, find_bugs, review_bug
-from .profile import (ProfileStore, baseline, build_profile, changed_files, config_fingerprint,
+from .profile import (ProfileStore, update_layout, baseline, build_profile, changed_files, config_fingerprint,
                       gate, install_script, lint_feedback, parse_user_rules)
 from .forge import ForgeError, LocalForge, RepoRef, git, make_forge, parse_repo_url
 from .repos import RepoRegistry, dismissed_note, memory_text, notes_for_bug
@@ -176,6 +177,7 @@ class JobConfig:
     ticket: str | None = None            # Linear / Jira issue URL or key (tickets.py)
     feature_description: str | None = None   # kind="feature": what to build (or notes on top of the ticket)
     review: bool = True                  # kind="feature": a review agent checks the change before the PR
+    review_fix: bool = True              # if it blocks: one round where the coding agent addresses it
     ticket_update: bool = True           # on PR: comment on the ticket and move it to its review state
 
     @property
@@ -239,6 +241,7 @@ class Bug:
     auto_pr: bool = False            # open a PR once fixed without regressions (high confidence / approved)
     lint: dict = field(default_factory=dict)     # gate result: {"passed", "checks": [{"name", "new"}], "retried"}
     code_review: dict = field(default_factory=dict)  # features: review agent's verdict (feature_review.py)
+    revision: dict = field(default_factory=dict)     # the round that addressed a blocking review, if any
 
 
 @dataclass
@@ -256,6 +259,7 @@ class Job:
     image: str | None = None
     profile: dict = field(default_factory=dict)    # conventions used by this job (profile.py)
     ticket: dict = field(default_factory=dict)     # the Linear / Jira ticket as read (tickets.Ticket)
+    resumes: int = 0                               # times a server restart re-ran it (JobRunner.resume_interrupted)
 
     def to_dict(self, since: int = 0, full: bool = True) -> dict[str, Any]:
         d = asdict(self)
@@ -274,12 +278,31 @@ class Cancelled(Exception):
 
 
 # ---- store ------------------------------------------------------------------------------------
+MAX_RESUMES = 1
+
+
+def resumable(job: Job) -> bool:
+    """A job a server restart cut off that is safe to run again from the start: one that never
+    started, or a single task (a feature, a described bug, a ticket, a registration) that has no
+    open PR. Each re-run starts clean (fresh clone, new sandbox), and recorded model calls replay
+    from the LLM cache, so the part already done is cheap. A find-bugs run with many fixes isn't
+    re-run: its finished fixes are kept and the rest are marked cancelled, as before. A job that a
+    restart already re-ran once isn't re-run again, so a job that crashes the server can't loop."""
+    if job.resumes >= MAX_RESUMES:
+        return False
+    if job.status == "queued":
+        return True
+    single = job.config.kind in ("feature", "register") or job.config.single_task
+    return single and not any(b.pr and b.pr.get("url") for b in job.bugs)
+
+
 class JobStore:
     def __init__(self, root: Path):
         self.root = Path(root).resolve()   # absolute: git and docker run with other cwds
         self.root.mkdir(parents=True, exist_ok=True)
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
+        self.interrupted: list[str] = []   # jobs a restart cut off that can run again from the start
         self._load()
 
     def _load(self) -> None:
@@ -288,9 +311,14 @@ class JobStore:
                 d = json.loads(p.read_text())
                 job = Job(id=d["id"], config=JobConfig.from_dict(d["config"]),
                           **{k: d[k] for k in ("status", "created", "finished", "repo", "baseline", "events",
-                                               "error", "image", "profile", "ticket") if k in d})
+                                               "error", "image", "profile", "ticket", "resumes") if k in d})
                 job.bugs = [Bug(**b) for b in d.get("bugs", [])]
                 if job.status not in ("done", "failed", "cancelled"):
+                    if resumable(job):
+                        self.interrupted.append(job.id)   # JobRunner re-runs it; until then it reads as queued
+                        job.status = "queued"
+                        self.jobs[job.id] = job
+                        continue
                     job.status, job.error = "failed", "server restarted while the job was running"
                 for b in job.bugs:
                     if b.status in ("queued", "fixing", "checking", "verifying", "approved", "reviewing_code"):
@@ -372,7 +400,7 @@ class JobRunner:
                  forge_factory: ForgeFactory | None = None, build_image: Callable[..., str] | None = None,
                  max_jobs: int = 2, ticket_fetcher: Callable[[str], Ticket] | None = None,
                  ticket_parser: Callable[[str], Any] | None = None,
-                 ticket_reporter: Callable[[Ticket, str], dict] | None = None):
+                 ticket_reporter: Callable[[Ticket, str], dict] | None = None, resume: bool = True):
         self.store, self.backend = store, backend
         self.fetch_ticket = ticket_fetcher or fetch_ticket
         self.report_ticket = ticket_reporter or report_ticket
@@ -392,6 +420,59 @@ class JobRunner:
         self._cancel: dict[str, threading.Event] = {}
         self._repo_locks: dict[str, threading.Lock] = {}
         self._forges: dict[str, LocalForge] = {}
+        if resume:
+            self.resume_interrupted()
+
+    def sync_prs(self) -> dict:
+        """Ask the forge what happened to every open PR the agent opened. A merged PR confirms the
+        notes its run left in the repo's memory; one closed without merging marks them doubtful
+        (repos.RepoRegistry.settle). The server runs this every PR_SYNC_INTERVAL seconds."""
+        counts = {"checked": 0, "merged": 0, "closed": 0, "errors": 0}
+        for job in self.store.list():
+            for bug in job.bugs:
+                pr = bug.pr or {}
+                if pr.get("state") != "open" or not pr.get("number"):
+                    continue
+                try:
+                    forge = self.forge_factory(parse_repo_url(job.config.repo_url), self.store.dir(job))
+                    if not hasattr(forge, "pr"):
+                        continue
+                    d = forge.pr(pr["number"])
+                except Exception as e:  # noqa: BLE001 - one bad PR mustn't stop the rest
+                    counts["errors"] += 1
+                    self._log(job, f"couldn't check PR {pr.get('url')}: {str(e)[:200]}", bug)
+                    continue
+                counts["checked"] += 1
+                outcome = "merged" if d.get("merged") or d.get("merged_at") else (
+                    "closed" if d.get("state") == "closed" else None)
+                if not outcome:
+                    continue
+                counts[outcome] += 1
+                bug.pr = {**pr, "state": outcome, "settled": time.time()}
+                n = self.repos.settle(job.repo["slug"], job.id, outcome, bug.id)
+                self._log(job, f"PR {pr.get('url')} was {'merged' if outcome == 'merged' else 'closed without merging'}"
+                               + (f"; {n} memory note(s) {'confirmed' if outcome == 'merged' else 'marked doubtful'}"
+                                  if n else ""), bug)
+                self.store.save(job)
+        return counts
+
+    def resume_interrupted(self) -> list[Job]:
+        """Re-run the jobs a server restart cut off (JobStore.interrupted), from the start."""
+        out = []
+        for jid in list(getattr(self.store, "interrupted", [])):   # a ReviewStore has none
+            job = self.store.jobs.get(jid)
+            self.store.interrupted.remove(jid)
+            if job is None:
+                continue
+            job.resumes += 1
+            job.bugs, job.error, job.finished = [], None, None
+            self._cancel[job.id] = threading.Event()
+            self._repo_locks[job.id] = threading.Lock()
+            self._log(job, "the server restarted while this was running; starting it again from the beginning")
+            self.store.save(job)
+            self.pool.submit(self._run, job)
+            out.append(job)
+        return out
 
     # -- public -------------------------------------------------------------------------------
     def register(self, repo_url: str, model: str | None = None, setup_cmd: str | None = None) -> Job:
@@ -407,6 +488,12 @@ class JobRunner:
         ref = parse_repo_url(cfg.repo_url)   # raises ValueError for junk before a job exists
         if cfg.ticket:
             self.parse_ticket(cfg.ticket)    # TicketError (a ValueError): bad link, tracker not connected
+            if self.backend == "local" and os.environ.get("REPOFIX_ALLOW_LOCAL_TICKETS") != "1":
+                # ticket text is written by anyone on the tracker; only the docker sandbox (no network)
+                # contains an agent it talks into running something
+                raise ValueError("ticket jobs need the docker sandbox: ticket text is untrusted, and the local "
+                                 "backend can't cut the agent's network or file access (set "
+                                 "REPOFIX_ALLOW_LOCAL_TICKETS=1 to allow it for trusted trackers)")
         job = self.store.create(cfg)
         job.repo = {"slug": ref.slug, "url": ref.url, "is_github": ref.is_github}
         self._cancel[job.id] = threading.Event()
@@ -638,11 +725,12 @@ class JobRunner:
         return bugs
 
     # -- conventions ----------------------------------------------------------------------------
-    def _memory(self, job) -> str:
-        """The repo's memory for an agent's task: its map, conventions and earlier runs' notes."""
+    def _memory(self, job, query: str = "") -> str:
+        """The repo's memory for an agent's task: its map, conventions and the earlier runs' notes
+        most relevant to `query` (the task), or the newest without one."""
         if not job.config.profile and not job.profile:
             return ""
-        return memory_text(job.profile, self.repos.notes(job.repo["slug"]))
+        return memory_text(job.profile, self.repos.notes(job.repo["slug"]), query=query)
 
     def _profile(self, job, repo: Path) -> None:
         """Load the registered repo's profile, or register the repo (profile it once) if it isn't yet.
@@ -661,6 +749,15 @@ class JobRunner:
                                "Repositories page to profile it again (using the saved profile for now)")
             else:
                 self._log(job, "using the repo's profile and memory from registration")
+            if prof.get("map", {}).get("layout"):
+                m, delta = update_layout(prof["map"], repo)
+                if delta["added"] or delta["removed"]:
+                    prof["map"] = m
+                    self.profiles.put(slug, prof)
+                    self._log(job, "repo map updated for code that moved: "
+                              + "; ".join(x for x in (f"added {', '.join(delta['added'][:5])}" if delta["added"] else "",
+                                                      f"removed {', '.join(delta['removed'][:5])}" if delta["removed"] else "")
+                                          if x))
             if prof.get("install"):
                 self._install_tools(job, repo, prof["install"])
             job.profile = prof
@@ -804,6 +901,12 @@ class JobRunner:
             return False
         if bug.lint and not bug.lint.get("passed", True):
             return False
+        if job.ticket and sensitive_paths(bug.patch):
+            # a ticket asked for it: CI, deploy or credential files need a person to open the PR
+            self._log(job, "no automatic PR: the change touches " + ", ".join(sensitive_paths(bug.patch)[:5])
+                           + " (CI, deployment or credential files) and came from a ticket; open it yourself after "
+                             "reading the diff", bug)
+            return False
         if bug.source == "feature" and job.config.review and (not bug.code_review or bug.code_review.get("error")
                                                               or blocks_auto_pr(bug.code_review)):
             return False   # no automatic PR without a clean review
@@ -847,7 +950,7 @@ class JobRunner:
             self._log(job, f"agent started on: {bug.title}", bug)
             self.store.save(job)
 
-            mem = self._memory(job)
+            mem = self._memory(job, bug.problem_statement)
             task = bug.problem_statement + (f"\n\n{mem}" if mem else "")
             with self._env(job) as env:
                 res = run_agent(self.policy_factory(cfg.model), env, task, cfg.test_cmd,
@@ -866,26 +969,13 @@ class JobRunner:
             self.store.save(job)
             bug.verification = self._verify(job, bug)
             v = bug.verification
-            new_tests = v.get("new_tests") or {}
-            if v["new_failures"]:
-                bug.status = "regressed"
-            elif bug.source == "tests":
-                bug.status = "verified" if v["targets_pass"] else "failed"
-            elif bug.source == "feature" and new_tests and not all(new_tests.values()):
-                bug.status = "failed"
-            elif bug.source == "feature" and new_tests:
-                tc = v.get("tests_check") or {}
-                bug.status = "unverified" if tc.get("ran") and not tc.get("n_fail_on_base") else "implemented"
-            else:
-                bug.status = "unverified"
+            bug.status = fix_status(bug.source, v)
             if bug.source == "feature":
-                n_ok, tc = sum(new_tests.values()), v.get("tests_check") or {}
-                check = (f"; {tc['n_fail_on_base']}/{len(tc['fail_on_base'])} fail without the change" if tc.get("ran")
-                         else f"; tests check skipped: {tc['skipped']}" if tc.get("skipped") else "")
-                self._log(job, f"{bug.status}: {n_ok}/{len(new_tests)} new test(s) pass{check}, "
-                               f"{len(v['new_failures'])} existing test(s) broken", bug)
+                self._log_feature_result(job, bug)
                 if cfg.review and bug.status in ("implemented", "unverified"):
                     self._review_change(job, bug)
+                    if cfg.review_fix and blocks_auto_pr(bug.code_review):
+                        self._address_review(job, bug, task)
             else:
                 self._log(job, f"{bug.status}: targets {'pass' if v.get('targets_pass') else 'n/a or failing'}, "
                                f"{len(v['new_failures'])} new failure(s)", bug)
@@ -900,6 +990,65 @@ class JobRunner:
                 self.repos.add_notes(job.repo["slug"], notes_for_bug(bug, job.id))
         finally:
             self.store.save(job)
+
+    def _log_feature_result(self, job: Job, bug: Bug) -> None:
+        v = bug.verification
+        new_tests = v.get("new_tests") or {}
+        n_ok, tc = sum(new_tests.values()), v.get("tests_check") or {}
+        check = (f"; {tc['n_fail_on_base']}/{len(tc['fail_on_base'])} fail without the change" if tc.get("ran")
+                 else f"; tests check skipped: {tc['skipped']}" if tc.get("skipped") else "")
+        self._log(job, f"{bug.status}: {n_ok}/{len(new_tests)} new test(s) pass{check}, "
+                       f"{len(v.get('new_failures', []))} existing test(s) broken", bug)
+
+    def _address_review(self, job: Job, bug: Bug, task: str) -> None:
+        """The review blocked the PR: give its findings to the coding agent for one round, then check
+        and review again. A round that makes things worse (fails, regresses, adds check violations) is
+        thrown away and the first version stands, still blocked."""
+        cfg, first = job.config, bug.code_review
+        before = {k: getattr(bug, k) for k in ("patch", "status", "verification", "lint", "code_review")}
+        n = first.get("blocking", 0)
+        self._log(job, f"asking the coding agent to address the review ({n} blocking comment(s)"
+                       + (", high risk" if first.get("risk") == "high" else "") + ")", bug)
+        bug.status = "fixing"
+        self.store.save(job)
+        with self._env(job) as env:
+            env.apply_patch(bug.patch)
+            run_agent(self.policy_factory(cfg.model), env, task + "\n\n" + review_feedback(first), cfg.test_cmd,
+                      min(cfg.max_steps, 25), on_step=self._step_logger(job, bug, "revision step"))
+            patch = env.diff(exclude_tests=False)
+        rev = {"first_review": first, "t": time.time()}
+        if not patch.strip() or patch == bug.patch:
+            bug.status = before["status"]
+            bug.revision = {**rev, "outcome": "unchanged"}
+            self._log(job, "the coding agent left the change as it was; the review still blocks", bug)
+            return
+        bug.patch = patch
+        if job.profile.get("checks"):
+            bug.lint = {}
+            bug.status = "checking"
+            self.store.save(job)
+            bug.lint = self._gate(job, bug.patch)
+        bug.status = "verifying"
+        self._log(job, f"verifying the revised change ({patch.count(chr(10))} diff lines)", bug)
+        self.store.save(job)
+        bug.verification = self._verify(job, bug)
+        bug.status = fix_status(bug.source, bug.verification)
+        self._log_feature_result(job, bug)
+        worse = (bug.status not in ("implemented", "unverified")
+                 or (before["status"] == "implemented" and bug.status == "unverified")
+                 or (bug.lint and not bug.lint.get("passed", True)
+                     and (not before["lint"] or before["lint"].get("passed", True))))
+        if worse:
+            for k, val in before.items():
+                setattr(bug, k, val)
+            bug.revision = {**rev, "outcome": "reverted"}
+            self._log(job, "the revision made things worse; keeping the first version (still blocked)", bug)
+            return
+        self._review_change(job, bug)
+        blocked = blocks_auto_pr(bug.code_review)
+        bug.revision = {**rev, "outcome": "still_blocked" if blocked else "resolved"}
+        self._log(job, "the review still blocks after the revision; no automatic PR" if blocked
+                       else "the revision addressed the review", bug)
 
     def _check_conventions(self, job: Job, bug: Bug, task: str) -> None:
         """Gate the patch on the repo's checks; one retry with the violations if it adds any."""
@@ -985,7 +1134,8 @@ class JobRunner:
         try:
             bug.code_review = review_change(lambda: self.policy_factory(cfg.model), lambda: self._env(job),
                                             bug.report or bug.problem_statement, bug.patch, facts,
-                                            self._memory(job), on_step=self._step_logger(job, bug, "review step"))
+                                            self._memory(job, f"{bug.report or bug.problem_statement}\n{bug.patch[:20000]}"),
+                                            on_step=self._step_logger(job, bug, "review step"))
             r = bug.code_review
             self._log(job, f"review agent: risk {r['risk']}, {len(r['comments'])} comment(s), {r['blocking']} blocking", bug)
         except Cancelled:
@@ -1041,6 +1191,52 @@ class JobRunner:
             self._log(job, f"PR failed: {str(e)[:300]}", bug)
         finally:
             self.store.save(job)
+
+
+SENSITIVE = re.compile(r"""(?ix)(^|/)(
+      \.github/ | \.gitlab-ci\.ya?ml$ | \.circleci/ | Jenkinsfile$ | azure-pipelines\.ya?ml$ | \.buildkite/
+    | \.env($|\.) | \.envrc$ | \.npmrc$ | \.pypirc$ | \.netrc$ | \.ssh/ | id_(rsa|ed25519)
+    | [^/]*\.(pem|key|p12|pfx)$ | secrets?\.(ya?ml|json|toml)$ | credentials[^/]*$
+    | Dockerfile[^/]*$ | docker-compose[^/]*\.ya?ml$ | \.pre-commit-config\.yaml$ | CODEOWNERS$
+)""")
+
+
+def sensitive_paths(patch: str) -> list[str]:
+    """Files in `patch` that run in CI or deployment, or hold credentials."""
+    files = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch or "", re.M)
+    return sorted({f for f in files if SENSITIVE.search(f)})
+
+
+def fix_status(source: str, v: dict) -> str:
+    """A verified change's status from its test results (_verify)."""
+    new_tests = v.get("new_tests") or {}
+    if v.get("new_failures"):
+        return "regressed"
+    if source == "tests":
+        return "verified" if v.get("targets_pass") else "failed"
+    if source == "feature" and new_tests and not all(new_tests.values()):
+        return "failed"
+    if source == "feature" and new_tests:
+        tc = v.get("tests_check") or {}
+        return "unverified" if tc.get("ran") and not tc.get("n_fail_on_base") else "implemented"
+    return "unverified"
+
+
+def review_feedback(review: dict) -> str:
+    """The review agent's findings, as an instruction for the coding agent's revision round."""
+    lines = ["A review agent read your change before the pull request and blocked it. Address its findings "
+             "in the code (and tests), keeping what already works; don't argue with it in comments. If a "
+             "finding is wrong, leave that code as it is.", "", "Findings:"]
+    order = {"blocking": 0, "suggestion": 1, "question": 2, "nit": 3}
+    for c in sorted(review.get("comments", []), key=lambda c: order.get(c.get("severity"), 9)):
+        if c.get("severity") in ("blocking", "suggestion"):
+            where = f"{c.get('path')}:{c['line']}" if c.get("line") else c.get("path", "")
+            lines.append(f"- [{c['severity']}] {where}: {c.get('body', '')}")
+    if review.get("risk") == "high":
+        lines.append("- It rated the change high risk: " + "; ".join(review.get("reasons") or ["no reason given"]))
+    lines.append("")
+    lines.append("The change is already applied in the repository. Run the full test suite before you submit.")
+    return "\n".join(lines)
 
 
 def blocks_auto_pr(review: dict) -> bool:
@@ -1101,7 +1297,7 @@ def _single_task(cfg: JobConfig, ticket: dict) -> Bug:
     notes = cfg.feature_description if cfg.kind == "feature" else cfg.bug_description
     if ticket:
         t = as_ticket(ticket)
-        report = t.text() + (f"\n\nNotes from the user:\n{notes}" if notes else "")
+        report = t.for_agent() + (f"\n\nNotes from the user:\n{notes}" if notes else "")
         name = f"{t.key}: {t.title}"
     else:
         report, name = notes or "", _first_line(notes or "")
@@ -1165,6 +1361,14 @@ def _pr_body(job: Job, bug: Bug) -> str:
             lines += [cr["summary"], ""]
         lines += [f"- **{c['severity']}** `{c['path']}{':' + str(c['line']) if c.get('line') else ''}`: {c['body']}"
                   for c in cr.get("comments", [])[:15]] + ([""] if cr.get("comments") else [])
+        rev = bug.revision or {}
+        if rev.get("first_review"):
+            fr = rev["first_review"]
+            what = {"resolved": "the coding agent revised the change and this second review no longer blocks it",
+                    "still_blocked": "the coding agent revised the change, and it is still blocked",
+                    "reverted": "the coding agent's revision broke tests or checks, so it was discarded",
+                    "unchanged": "the coding agent made no changes in response"}.get(rev.get("outcome"), "")
+            lines += [f"A first review blocked it ({fr.get('blocking', 0)} blocking, risk {fr.get('risk')}); {what}.", ""]
     elif cr.get("error"):
         lines += ["## Review agent", "", f"The review agent didn't finish ({cr['error'][:200]}).", ""]
     lines += ["## Verification", ""]

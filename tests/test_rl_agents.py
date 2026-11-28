@@ -60,11 +60,53 @@ def test_feature_instances_from_history(history):
     [d] = demos
     assert d.FAIL_TO_PASS == ["tests/test_mul.py::test_mul"] and d.PASS_TO_PASS == []
     assert "def mul" in d.patch and "test_mul" not in d.patch and "def test_mul" in d.test_patch
-    assert d.problem_statement == "ENG-9: add mul()\n\nWe need multiplication for the cart."
+    assert d.problem_statement == ("ENG-9: add mul()\n\nWe need multiplication for the cart."
+                                   "\n\nThe tests for this will use:\n- calc/ops.py: def mul(a, b)")
+    assert d.metadata["interface"] == ["calc/ops.py: def mul(a, b)"]
+    [bare] = FD.build(name, str(root), backend="local", hints=False)
+    assert bare.problem_statement == "ENG-9: add mul()\n\nWe need multiplication for the cart."
     assert d.metadata == {**d.metadata, "kind": "feature", "ticket": "ENG-9", "context": "Notes: carts use calc.ops."}
     ticket = T.Ticket("linear", "ENG-9", "Add mul()", "Carts multiply quantity by price.")
     [d2] = FD.build(name, str(root), backend="local", fetch=lambda key: ticket)
-    assert d2.problem_statement == ticket.text()                                    # the ticket beats the message
+    assert d2.problem_statement.startswith(ticket.for_agent())                           # the ticket beats the message
+
+
+def test_interface_hints_name_only_what_the_tests_use():
+    src = ("diff --git a/pkg/m.py b/pkg/m.py\n--- a/pkg/m.py\n+++ b/pkg/m.py\n@@ -1,2 +1,12 @@\n"
+           "+def is_expired(coupon,\n+               now=None):\n+    return False\n"
+           "+def _helper(x):\n+    return x\n+class Wallet:\n+    pass\n+def unused(a):\n+    pass\n"
+           "+async def fetch_rate(code: str) -> float:\n+    return 1.0\n")
+    tests = ("diff --git a/tests/test_m.py b/tests/test_m.py\n--- /dev/null\n+++ b/tests/test_m.py\n@@ -0,0 +1,4 @@\n"
+             "+from pkg.m import is_expired, Wallet, fetch_rate, _helper\n+def test_x():\n+    assert not is_expired(1)\n")
+    assert FD.interface_hints(src, tests) == ["pkg/m.py: def is_expired(coupon, now=None)", "pkg/m.py: class Wallet",
+                                              "pkg/m.py: async def fetch_rate(code: str) -> float"]
+    assert FD.with_hints("Do it.", []) == "Do it."
+
+
+def test_filter_solvable_drops_instances_nobody_resolves(history):
+    root, name = history
+    [d] = FD.build(name, str(root), backend="local")
+    import copy
+    d2 = copy.deepcopy(d)
+    d2.instance_id = "shop-feat-hard"
+    calls = []
+
+    def fake_pass_at_k(factory, demos, k, **kw):
+        calls.append((len(demos), k))
+        return {d.instance_id: 3, d2.instance_id: 0}
+
+    kept, dropped = FD.filter_solvable([d, d2], lambda: None, attempts=4, pass_at_k=fake_pass_at_k)
+    assert [x.instance_id for x in kept] == [d.instance_id] and [x.instance_id for x in dropped] == ["shop-feat-hard"]
+    assert kept[0].metadata["solve_rate"] == 0.75 and calls == [(2, 4)]
+
+
+def test_filter_solvable_runs_real_attempts(history):
+    root, name = history
+    [d] = FD.build(name, str(root), backend="local")
+    kept, _ = FD.filter_solvable([d], _policy(MUL), attempts=2, root=str(root), backend="local")
+    assert kept and kept[0].metadata["solve_rate"] == 1.0
+    kept, dropped = FD.filter_solvable([d], _policy(), attempts=2, root=str(root), backend="local")
+    assert not kept and dropped
 
 
 # ---- coding agent RL on features -----------------------------------------------------------------
@@ -121,6 +163,31 @@ def test_seeded_reward():
     assert RR.seeded_reward(buggy, {"caught": True, "event": "COMMENT"}, [{"verified": False}])[0] == pytest.approx(0.9)
     assert RR.seeded_reward(clean, {"event": "APPROVE", "noise": 0, "blocking": 0}, [])[0] == 0.5
     assert RR.seeded_reward(clean, {"event": "COMMENT", "noise": 5, "blocking": 1}, [])[0] == pytest.approx(-0.9)
+
+
+def test_seeded_reward_off_target_comments_cost_on_buggy_prs():
+    buggy = {"kind": "buggy"}
+    focused = RR.seeded_reward(buggy, {"caught": True, "event": "COMMENT", "off_target": 0}, [])[0]
+    sprayed = RR.seeded_reward(buggy, {"caught": True, "event": "COMMENT", "off_target": 8}, [])[0]
+    assert focused == 1.0
+    assert sprayed == pytest.approx(1.0 - 0.15 * 3)     # capped at max_noise
+    assert sprayed < focused
+
+
+def test_score_counts_off_target_comments():
+    from types import SimpleNamespace
+    from coding_agent.web.review_bench import score
+    case = {"id": "c", "kind": "buggy", "bugs": [{"path": "a.py", "line": 10}]}
+    cs = [{"path": "a.py", "line": 11, "severity": "blocking", "body": "x"},
+          {"path": "a.py", "line": 40, "severity": "suggestion", "body": "y"},
+          {"path": "b.py", "line": 10, "severity": "blocking", "body": "z"},
+          {"path": "a.py", "line": 60, "severity": "nit", "body": "w"}]
+    r = SimpleNamespace(comments=cs, summary="", status="ready", error=None, decision={"event": "COMMENT"},
+                        cost={}, id="r", risk={})
+    s = score(case, r)
+    assert s["caught"] is True and s["off_target"] == 2
+    clean = score({"id": "d", "kind": "clean"}, r)
+    assert clean["off_target"] is None
 
 
 def test_outcome_reward():

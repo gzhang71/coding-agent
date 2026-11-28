@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..agent import run_agent
+from ..env import is_test_path
 from ..env import RepoEnv
 from .analysis import _Prompt, _read_json, _text
 
@@ -312,3 +313,65 @@ def parse_user_rules(text: str | None) -> list[str]:
     """One rule per non-empty line; leading bullets are dropped."""
     return [ln.strip().lstrip("-*•").strip()[:300] for ln in (text or "").splitlines()
             if ln.strip().lstrip("-*•").strip()][:MAX_RULES]
+
+
+# ---- keeping the map current -----------------------------------------------------------------
+MAX_LAYOUT = 25
+
+
+def _first_doc_line(path: Path) -> str:
+    """The first line of a module's docstring, if it opens with one."""
+    try:
+        import ast
+        doc = ast.get_docstring(ast.parse(path.read_text(errors="replace")))
+    except (SyntaxError, ValueError, OSError):
+        return ""
+    return (doc or "").strip().splitlines()[0][:160] if doc and doc.strip() else ""
+
+
+def _covered(path: str, entries: list[str]) -> bool:
+    for e in entries:
+        e = e.rstrip("/")
+        if path == e or path.startswith(e + "/"):
+            return True
+    return False
+
+
+def update_layout(prof_map: dict, repo: Path) -> tuple[dict, dict]:
+    """Bring the map's layout in line with the code, without the profile agent: entries whose path
+    is gone are dropped, and source the layout doesn't cover gets an entry described by its
+    docstring (a new package becomes one entry). Returns (new map, {"added": [...], "removed": [...]})."""
+    from .forge import git
+
+    layout = list((prof_map or {}).get("layout") or [])
+    if not layout:
+        return prof_map, {"added": [], "removed": []}
+    kept = [x for x in layout if (repo / x["path"].rstrip("/")).exists()]
+    removed = [x["path"] for x in layout if x not in kept]
+    try:
+        files = [f for f in git(repo, "ls-files", "*.py").splitlines() if f and not is_test_path(f)]
+    except Exception:  # noqa: BLE001 - not a git checkout: leave the map as it is
+        return prof_map, {"added": [], "removed": []}
+    paths = [x["path"] for x in kept]
+    new = [f for f in files if not _covered(f, paths)]
+    by_dir: dict[str, list[str]] = {}
+    for f in new:
+        by_dir.setdefault(f.rsplit("/", 1)[0] if "/" in f else "", []).append(f)
+    added = []
+    for d, fs in sorted(by_dir.items()):
+        pkg = repo / d / "__init__.py"
+        # a directory the map says nothing inside of becomes one entry; in a mapped one, each file does
+        if d and len(fs) > 1 and not _covered(d, paths) and not any(p.startswith(d + "/") for p in paths):
+            what = (_first_doc_line(pkg) if pkg.exists() else "") or \
+                f"{len(fs)} modules: " + ", ".join(f.rsplit("/", 1)[-1] for f in fs[:5]) + ("…" if len(fs) > 5 else "")
+            added.append({"path": d + "/", "what": what + " (added since the profile)"})
+        else:
+            for f in fs:
+                if f.endswith("__init__.py") and not _first_doc_line(repo / f):   # an empty package marker
+                    continue
+                added.append({"path": f, "what": (_first_doc_line(repo / f) or "not described yet")
+                              + " (added since the profile)"})
+    if not added and not removed:
+        return prof_map, {"added": [], "removed": []}
+    out = {**prof_map, "layout": (kept + added)[:MAX_LAYOUT]}
+    return out, {"added": [x["path"] for x in added][:MAX_LAYOUT], "removed": removed}

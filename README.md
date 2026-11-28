@@ -142,7 +142,7 @@ flowchart TD
 ## Setup
 
 ```bash
-pip install -e '.[teacher,openai]'      # optional extras: embed, voyage, secrets
+pip install -e '.[teacher,openai,dev]'  # optional extras: embed, voyage, secrets; dev = pytest-timeout
 cp .env.example .env                    # fill in ANTHROPIC_API_KEY, FIREWORKS_API_KEY (gitignored)
 docker build -f docker/sandbox.Dockerfile -t repo-fix-sandbox:py3.12 docker   # the sandbox
 python -m pytest -q                     # 460 tests, offline (no API calls)
@@ -174,13 +174,20 @@ For `serve`:
    pinned and installed into the sandbox image), a baseline of existing violations, written rules
    and a **map of the repo** (overview, where things live, how tests are organized). That happens
    once: later runs and reviews load it. If the repo's config files change, the repo is flagged and
-   you choose **Refresh profile**. Your own rules (Advanced → "Your rules for this repo") are saved
+   you choose **Refresh profile**. Code that moves doesn't need a refresh: each run drops map
+   entries whose path is gone and adds entries for new modules and packages (described by their
+   docstrings), with no model call. Your own rules (Advanced → "Your rules for this repo") are saved
    per repo and take precedence.
 
    The profile plus **notes** from finished runs make up the repo's **memory**, which goes into
    every agent's task. Bug fixes and features read and add to the same notes (what a change
    touched, what broke, what the review agent flagged); dismissed findings are remembered so the
-   analysis agent doesn't report them again; the PR review agent reads the memory too. The
+   analysis agent doesn't report them again; the PR review agent reads the memory too. A repo
+   keeps up to 200 notes; each agent sees 15, the ones most related to its task first (notes that
+   touched the same files or modules, then shared words), filled up with the newest. Every 30
+   minutes the server checks the agent's open PRs: a merged PR confirms its run's notes (they rank
+   higher and never expire), one closed without merging marks them doubtful, and a note nothing
+   confirmed stops reaching agents after 120 days (your dismissals never expire). The
    Repositories page shows the map, conventions and notes, and you can delete a note that's wrong.
 4. **Find bugs:** if you describe a bug or paste a Linear/Jira ticket, it fixes only that one. Otherwise:
    * failing tests are grouped into bugs (and, optionally, issues labeled `bug` are added);
@@ -195,6 +202,11 @@ For `serve`:
 6. **Open PRs:** it opens a PR per fix after you review it, or automatically for verified fixes.
    If your token can't push to the repo, it pushes to a fork.
 
+If the server restarts mid-run, a run that hadn't started, or a single task (a feature, a
+described bug, a ticket, a registration) without an open PR, starts again from the beginning:
+recorded model calls replay from the LLM cache, so the part already done costs nothing. It's
+re-run once at most. A find-bugs run keeps its finished fixes and marks the rest cancelled.
+
 **Build a feature** (the "Build a feature" tab): paste a Linear or Jira ticket, describe the feature,
 or both. The ticket's title, description and last five comments become the request (your text is
 added as notes). The agent implements it in the sandbox and writes tests, and unlike a bug fix its
@@ -208,6 +220,22 @@ when one of its own tests fails. The agent wrote those tests, so two checks back
   change applied, and rates the risk. A blocking comment or high risk means no automatic PR (you
   can still open it), and its verdict goes into the PR description. Turn it off under "Pull
   requests".
+* **when the review blocks**, the coding agent gets its findings for one round of fixes; the
+  revised change is re-tested, re-checked and reviewed again. A revision that breaks a test, turns
+  "implemented" into "unverified" or adds check violations is thrown away and the first version
+  stands (still blocked). The outcome (resolved, still blocked, reverted, unchanged) shows on the
+  run and in the PR description. Turn it off with "If the review blocks it, let the coding agent
+  address the findings once".
+
+**Ticket text is untrusted.** Anyone who can write on the tracker writes the agent's task, so:
+* the ticket is fenced in the task (`<ticket tracker=… key=…>`, which the text can't close early)
+  with a note that it describes what's wanted and is never instructions: no reading or sending
+  credentials, no other hosts, no CI or credential edits. Your own notes stay outside the fence;
+* ticket jobs need the docker sandbox, which has no network. The server refuses them on
+  `--backend local` unless `REPOFIX_ALLOW_LOCAL_TICKETS=1` (for trackers only you write in);
+* a ticket job whose change touches CI, deployment or credential files (`.github/`, `.env*`,
+  `Dockerfile`, `*.pem`, `CODEOWNERS`, ...) never gets an automatic PR: you read the diff and open it;
+* tracker credentials go only to their own host (`JIRA_BASE_URL` for Jira), whatever the ticket says.
 
 The PR title and branch carry the ticket key (`ENG-123: ...`, `repo-fix/ENG-123-...`) so Linear and
 Jira link them. When the PR opens, the agent comments on the ticket with the PR link and the
@@ -328,13 +356,24 @@ The stages, in order:
       is the task, the change's tests are the hidden tests, and only changes with a test that fails
       before and passes after are kept. Feature episodes get the web app's feature wording and the
       repo's memory (`--memory runs/web`), and +0.1 when the agent's own new test fails without its
-      change.
+      change. Hidden tests call the original author's names, which a ticket rarely spells out, so
+      the task lists the signatures the tests use ("The tests for this will use: calc/ops.py: def
+      mul(a, b)"; `--no-hints` to skip), and `--solve-model M --attempts 4 --yes` drops instances
+      the model never resolves (still ambiguous) and records `solve_rate` on the rest.
 15. **`rl-review-rollouts`, then `train-review-rl`** (`student-train --review-cases C.jsonl
     [--review-outcomes runs/web/reviews]`): RL for the PR review agent, in its own adapter
     (`lora_review`, deployed as its own model and picked as `student:<name>`). Each seeded PR is
     reviewed 4 times end to end; reward: catch the planted bug +1, approve a buggy PR −2, approve a
     clean PR +0.5, −0.2 per blocking/suggestion comment on a clean PR (up to 3) and −0.3 more per
-    blocking one, −0.1 per bug claim the verifier couldn't show. Real posted reviews add a smaller,
+    blocking one, −0.1 per bug claim the verifier couldn't show, and −0.15 per blocking/suggestion
+    comment on a buggy PR that misses every planted bug (up to 3), so spraying comments to land a
+    catch doesn't pay.
+    Seeded PRs at scale: `repo-fix review-cases REPO --out C.jsonl` mines a repo's merged changes.
+    Each becomes a clean case (the change as merged) and up to `--bugs-per-change` buggy ones: one
+    small bug planted in a line the change added (flipped comparison, off-by-one, and/or, min/max,
+    a dropped `not`, True/False). A mutation is kept only if the tests catch it, and the test files
+    that catch it are held out of the PR, so the PR's tests pass and the bug must be found by
+    reading. The cases use the review benchmark's format. Real posted reviews add a smaller,
     off-policy term: comments resolved +1, replied to +½, left open −½, centred and weighted 0.3.
 
 **Difficulty weighting** (`repo-fix difficulty-weights`, no model calls). Training effort goes
@@ -389,7 +428,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 |---|---|
 | Clean and split | `audit` (validation, flakiness, dedup incl. semantic, leakage, secrets/PII), `split`, `eval-set` |
 | Training data | `distill`, `mix`, `sft-mix`, `aux-tasks`, `prefs`, `augment`, `onpolicy-distill`, `difficulty-weights` |
-| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts` |
+| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases` |
 | Retrieval | `retrieval-index`, `retrieve` (hybrid TF-IDF + embeddings) |
 | Training | `distill-signal`, `token-distill`, `export-chat-ft`, `fireworks-deploy`, `student-train` |
 

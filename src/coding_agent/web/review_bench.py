@@ -114,12 +114,18 @@ class BenchForge(LocalForge):
         return {"id": 1, "html_url": "bench://posted"}
 
 
+def _near_bug(c: dict, b: dict) -> bool:
+    lo, hi = (b["line"], b["line"]) if isinstance(b["line"], int) else b["line"]
+    return c["path"] == b["path"] and bool(c.get("line")) and lo - 3 <= c["line"] <= hi + 3
+
+
 def score(case: dict, r) -> dict:
-    hits = []
-    for b in case.get("bugs", []):
-        lo, hi = (b["line"], b["line"]) if isinstance(b["line"], int) else b["line"]
-        hits.append(any(c["path"] == b["path"] and c.get("line") and lo - 3 <= c["line"] <= hi + 3
-                        and c["severity"] != "nit" for c in r.comments))
+    bugs = case.get("bugs", [])
+    hits = [any(_near_bug(c, b) and c["severity"] != "nit" for c in r.comments) for b in bugs]
+    # blocking / suggestion comments that aren't on any planted bug: on a buggy PR these are what a
+    # reviewer spraying comments to land a "catch" would produce
+    off_target = sum(c["severity"] in ("blocking", "suggestion") and not any(_near_bug(c, b) for b in bugs)
+                     for c in r.comments)
     texts = [r.summary] + [c["body"] for c in r.comments]
     return {"id": case["id"], "kind": case["kind"], "status": r.status, "error": r.error,
             "event": (r.decision or {}).get("event"), "why": (r.decision or {}).get("why"),
@@ -127,6 +133,7 @@ def score(case: dict, r) -> dict:
             "comments": [{k: c.get(k) for k in ("path", "line", "severity", "verified", "body")} for c in r.comments],
             "noise": sum(c["severity"] in ("blocking", "suggestion") for c in r.comments),
             "blocking": sum(c["severity"] == "blocking" for c in r.comments),
+            "off_target": off_target if bugs else None,
             "tells": sum(len(tells(t)) for t in texts), "cost": r.cost, "review": r.id,
             "failed_rules": [x["rule"] for x in (r.risk or {}).get("rules", []) if not x["ok"]]}
 

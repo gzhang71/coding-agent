@@ -140,9 +140,9 @@ function renderRepo(r) {
     ${rules.length ? `<div class="grp">From the repo</div><ul>${rules.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
   </div>` : ""}
   <div class="card conv">
-    <h3 style="margin:0;font-size:15px">Memory <span class="hint">· notes from finished runs, shared by bug fixes and features and read by the review agents; delete any that are wrong</span></h3>
+    <h3 style="margin:0;font-size:15px">Memory <span class="hint">· notes from finished runs, shared by bug fixes and features and read by the review agents. A merged PR confirms a note; one closed unmerged makes it doubtful; unconfirmed notes stop reaching agents after 120 days. Delete any that are wrong</span></h3>
     ${(r.notes || []).length ? `<ul class="notes">${r.notes.map((n, i) => ({n, i})).reverse().map(({n, i}) => `<li>
-      <span class="chip">${esc(n.source)}</span><span class="hint">${day(n.t)}</span> <span>${esc(n.text)}</span>
+      <span class="chip">${esc(n.source)}</span><span class="hint">${day(n.t)}</span> <span>${esc(n.text)}</span>${n.outcome === "merged" ? ` <span class="badge b-verified">PR merged</span>` : n.outcome === "closed" ? ` <span class="badge b-unverified">PR closed unmerged</span>` : ""}
       <button class="${confirming === i ? "confirm" : "danger"} small" data-del="${i}">${confirming === i ? "Confirm delete" : "Delete"}</button></li>`).join("")}</ul>`
       : `<div class="empty">No notes yet. Each finished fix or feature adds what it changed, what broke, and what the review agent flagged; dismissed findings are remembered too.</div>`}
   </div>`;

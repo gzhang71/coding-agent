@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import math
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -25,9 +26,10 @@ from typing import Any
 
 from .profile import ProfileStore, conventions_text
 
-MAX_NOTES = 40          # kept per repo; the oldest go first
-NOTES_IN_PROMPT = 15    # newest notes shown to an agent
+MAX_NOTES = 200         # kept per repo; the oldest go first
+NOTES_IN_PROMPT = 15    # shown to an agent: the most relevant to its task, else the newest
 MAX_NOTE = 400
+NOTE_TTL_DAYS = 120     # a note whose PR never merged stops reaching agents after this; yours never do
 
 
 @dataclass
@@ -161,9 +163,25 @@ class RepoRegistry:
                 text = re.sub(r"\s+", " ", n["text"]).strip()[:MAX_NOTE]
                 if text not in seen:
                     have.append({"t": n.get("t", time.time()), "source": n.get("source", "run"), "text": text,
-                                 "ref": n.get("ref", "")})
+                                 "ref": n.get("ref", ""), **({"files": n["files"][:10]} if n.get("files") else {}),
+                                 **({"bug": n["bug"]} if n.get("bug") else {})})
                     seen.add(text)
             self._write_notes(slug, have)
+
+    def settle(self, slug: str, ref: str, outcome: str, bug: str | None = None) -> int:
+        """Record what happened to the PR of run `ref`: "merged" confirms its notes (they rank higher
+        and never expire), "closed" (closed without merging) marks them doubtful. Returns how many
+        notes it touched."""
+        with self.lock:
+            have, n = self.notes(slug), 0
+            for note in have:
+                if (note.get("ref") == ref and note.get("source") != "you" and note.get("outcome") != outcome
+                        and (bug is None or note.get("bug") in (None, bug))):
+                    note["outcome"], note["settled"] = outcome, time.time()
+                    n += 1
+            if n:
+                self._write_notes(slug, have)
+            return n
 
     def delete_note(self, slug: str, index: int) -> None:
         with self.lock:
@@ -173,13 +191,86 @@ class RepoRegistry:
             del have[index]
             self._write_notes(slug, have)
 
-    def context(self, slug: str, profile: dict | None = None) -> str:
-        """What every agent on this repo is told: its map, conventions and the newest notes."""
+    def context(self, slug: str, profile: dict | None = None, query: str = "") -> str:
+        """What every agent on this repo is told: its map, conventions and the notes most relevant to
+        `query` (its task), or the newest ones."""
         prof = profile if profile is not None else (self.profiles.get(slug) or {})
-        return memory_text(prof, self.notes(slug))
+        return memory_text(prof, self.notes(slug), query=query)
 
 
-def memory_text(profile: dict | None, notes: list[dict], conventions: bool = True) -> str:
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_PATH = re.compile(r"[\w./-]+\.\w{1,5}\b")
+_STOP = set("""the and for that this with from into not but are was were has have had its it's you your they
+them their there here what when where which who why how all any can could should would will just than then
+also only very more most some such each other about after before over under again once does did done doing
+being been bug fix fixes fixed feature change changed changes test tests file files code run runs agent
+review none new add adds added use used using make made like one two""".split())
+
+
+def _terms(text: str) -> set[str]:
+    out = set()
+    for w in _WORD.findall(text or ""):
+        for part in re.split(r"_|(?<=[a-z])(?=[A-Z])", w):     # snake_case and camelCase pieces too
+            if len(part) >= 3 and part.lower() not in _STOP:
+                out.add(part.lower())
+        if w.lower() not in _STOP:
+            out.add(w.lower())
+    return out
+
+
+def _path_keys(paths: list[str]) -> set[str]:
+    """`shopcart/coupons.py` -> {"shopcart/coupons.py", "coupons"}. Directories are left out: the
+    package name is in nearly every path, so it would make every note look related."""
+    out = set()
+    for p in paths:
+        p = p.lower()
+        out.add(p)
+        stem = p.rsplit("/", 1)[-1].rsplit(".", 1)[0].removeprefix("test_")
+        if len(stem) >= 3 and stem not in ("__init__", "conftest", "utils", "main"):
+            out.add(stem)
+    return out
+
+
+def relevance(note: dict, query_terms: set[str], query_paths: set[str]) -> float:
+    """How much a note has to do with a task: shared files and modules count most, then shared words."""
+    files = note.get("files") or _PATH.findall(note.get("text", ""))
+    keys = _path_keys(files)
+    shared_paths = len(keys & (query_paths | query_terms))
+    words = _terms(_PATH.sub(" ", note.get("text", "")))     # paths count through `keys`, not word by word
+    shared_words = len(words & query_terms)
+    score = 2.0 * shared_paths + shared_words / math.sqrt(len(words) + 1)
+    return score * {"merged": 1.5, "closed": 0.5}.get(note.get("outcome"), 1.0)
+
+
+def live(note: dict, now: float | None = None) -> bool:
+    """Still worth showing an agent: yours, confirmed by a merged PR, or younger than NOTE_TTL_DAYS."""
+    if note.get("source") == "you" or note.get("outcome") == "merged":
+        return True
+    return ((now or time.time()) - note.get("t", 0)) < NOTE_TTL_DAYS * 86400
+
+
+def note_line(n: dict) -> str:
+    tag = {"merged": " (its PR was merged)", "closed": " (its PR was closed without merging: doubtful)"}.get(
+        n.get("outcome"), "")
+    return f"- [{n.get('source', 'run')}, {time.strftime('%Y-%m-%d', time.localtime(n['t']))}] {n['text']}{tag}"
+
+
+def select_notes(notes: list[dict], query: str = "", k: int = NOTES_IN_PROMPT) -> tuple[list[dict], bool]:
+    """(notes to show, ranked by relevance?). Without a query: the newest k. With one: the notes that
+    share files, modules or words with it, most relevant first (newer wins a tie), then the newest
+    of the rest to fill k. A long-lived repo keeps hundreds of notes; only these reach the prompt."""
+    newest = [n for n in reversed(notes) if live(n)]
+    if not query.strip():
+        return newest[:k], False
+    qp = _path_keys(_PATH.findall(query))
+    qt = _terms(_PATH.sub(" ", query))
+    scored = [(relevance(n, qt, qp), i, n) for i, n in enumerate(newest)]
+    hits = [n for sc, _, n in sorted((x for x in scored if x[0] >= 0.3), key=lambda x: (-x[0], x[1]))][:k]
+    fill = [n for n in newest if not any(n is h for h in hits)][:k - len(hits)]
+    return hits + fill, bool(hits)
+
+
+def memory_text(profile: dict | None, notes: list[dict], conventions: bool = True, query: str = "") -> str:
     profile = profile or {}
     parts = []
     m = profile.get("map") or {}
@@ -196,12 +287,12 @@ def memory_text(profile: dict | None, notes: list[dict], conventions: bool = Tru
         conv = conventions_text(profile)
         if conv:
             parts.append(conv)
-    if notes:
-        recent = list(reversed(notes))[:NOTES_IN_PROMPT]
-        parts.append("Notes from earlier work on this repository, newest first (they can be out of date: "
+    shown, ranked = select_notes(notes, query) if notes else ([], False)
+    if shown:
+        order = "the ones most related to this task first" if ranked else "newest first"
+        parts.append(f"Notes from earlier work on this repository, {order} (they can be out of date: "
                      "check the code before relying on one):\n"
-                     + "\n".join(f"- [{n.get('source', 'run')}, {time.strftime('%Y-%m-%d', time.localtime(n['t']))}] "
-                                 f"{n['text']}" for n in recent))
+                     + "\n".join(note_line(n) for n in shown))
     return "\n\n".join(parts)
 
 
@@ -228,9 +319,9 @@ def notes_for_bug(b: Any, job_id: str) -> list[dict]:
         blocking = [c for c in cr.get("comments", []) if c.get("severity") == "blocking"]
         if blocking:
             text += f" Review agent blocked it: {blocking[0]['body'][:160]}"
-        out.append({"source": kind, "text": text, "ref": job_id})
+        out.append({"source": kind, "text": text, "ref": job_id, "bug": b.id, "files": _files(b.patch)})
     elif b.status == "regressed" and v.get("new_failures"):
-        out.append({"source": kind, "ref": job_id,
+        out.append({"source": kind, "ref": job_id, "bug": b.id, "files": _files(b.patch),
                     "text": f"A change for '{b.title}' to {files} broke existing tests "
                             f"{', '.join(v['new_failures'][:3])}: those tests guard that code."})
     elif b.status == "failed" and kind == "feature" and v.get("new_tests"):

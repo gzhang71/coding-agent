@@ -11,6 +11,7 @@ openai = ["openai>=1.100"]
 embed = ["sentence-transformers>=3", "numpy>=1.26"]     # semantic retrieval + near-dup (st:MODEL)
 voyage = ["voyageai>=0.3", "numpy>=1.26"]               # voyage:voyage-code-3 embeddings
 secrets = ["detect-secrets>=1.5"]                       # audit --secret-scanner detect-secrets
+dev = ["pytest-timeout>=2.3"]                           # a hung test fails with a stack dump
 
 [project.scripts]
 repo-fix = "coding_agent.cli:main"
@@ -29,3 +30,7 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 norecursedirs = ["data"]
+# One test stalled the whole suite once, with no CPU use and no output. With pytest-timeout
+# installed (the dev extra) a test that runs this long fails and dumps every thread's stack.
+timeout = 300
+timeout_method = "thread"

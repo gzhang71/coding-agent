@@ -833,7 +833,8 @@ class ReviewRunner(JobRunner):
             parts.append("Recent history of the changed files:\n" + "\n".join(
                 f"{f}:\n" + "\n".join(f"  {ln}" for ln in lines) for f, lines in r.context["history"].items()))
         parts.append("What the automated checks found:\n" + "\n".join(f"- {f}" for f in facts))
-        mem = memory_text(r.profile, self.repos.notes(r.repo["slug"])) if r.profile else ""
+        mem = (memory_text(r.profile, self.repos.notes(r.repo["slug"]), query="\n\n".join(parts))
+               if r.profile else "")
         if mem:
             parts.append(mem)
         dropped = dropped_block(self.feedback.repo(r.repo["slug"])["dropped"])

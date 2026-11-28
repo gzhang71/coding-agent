@@ -46,6 +46,7 @@ API
   POST /api/repos           {repo_url, model?, setup_cmd?}   register a repo (returns the run doing it)
   GET  /api/repos/<id>                     record, full profile (checks, rules, map) and memory notes
   POST /api/repos/<id>/refresh             profile the repo again (e.g. after its config files changed)
+  POST /api/prs/sync                       check the agent's open PRs: merged confirms their memory notes
   POST /api/repos/<id>/notes/<n>/delete    drop a wrong note from the repo's memory
   GET  /api/profiles/<owner/repo>          a repo's conventions profile (checks, rules, your rules)
   POST /api/profiles/<owner/repo>/rules    {rules: "one per line"} replace your rules for the repo
@@ -57,6 +58,8 @@ import logging
 from dataclasses import asdict
 import re
 import sys
+import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -230,6 +233,8 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                     return self._err(400, f"couldn't fetch your comments from GitHub: {e}")
             if path == "/api/reviews/watch":
                 return self._json(reviews.watcher.configure(body))
+            if path == "/api/prs/sync":
+                return self._json(runner.sync_prs())
             if path == "/api/reviews/watch/poll":
                 try:
                     return self._json({"started": reviews.watcher.poll()})
@@ -372,8 +377,25 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
     return Handler
 
 
+PR_SYNC_INTERVAL = 1800
+
+
+def _start_pr_sync(runner: JobRunner, interval: int) -> threading.Thread:
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                runner.sync_prs()
+            except Exception:  # noqa: BLE001 - keep checking next time
+                pass
+    t = threading.Thread(target=loop, name="pr-sync", daemon=True)
+    t.start()
+    return t
+
+
 def serve(host: str = "127.0.0.1", port: int = 8765, jobs_dir: str = "runs/web", backend: str = "docker",
-          runner: JobRunner | None = None, reviews: ReviewRunner | None = None) -> ThreadingHTTPServer:
+          runner: JobRunner | None = None, reviews: ReviewRunner | None = None,
+          pr_sync: bool = False) -> ThreadingHTTPServer:
     runner = runner or JobRunner(JobStore(Path(jobs_dir)), backend=backend)
     if reviews is None:
         reviews = ReviewRunner(ReviewStore(runner.store.root / "reviews"), backend=runner.backend,
@@ -382,6 +404,8 @@ def serve(host: str = "127.0.0.1", port: int = 8765, jobs_dir: str = "runs/web",
         from .watch import Watcher
         reviews.watcher = Watcher(reviews, reviews.store.root / "watch.json")
     reviews.watcher.start()
+    if pr_sync:
+        _start_pr_sync(runner, PR_SYNC_INTERVAL)
     httpd = ThreadingHTTPServer((host, port), make_handler(runner, reviews))
     httpd.daemon_threads = True
     return httpd
@@ -403,7 +427,7 @@ def cmd_serve(a) -> int:
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         print(f"WARNING: listening on {a.host}; anyone who can reach it can push with your GitHub credentials.",
               file=sys.stderr)
-    httpd = serve(a.host, a.port, a.jobs_dir, backend)
+    httpd = serve(a.host, a.port, a.jobs_dir, backend, pr_sync=True)
     print(f"Coding Agent UI on http://{a.host}:{httpd.server_address[1]}  (backend: {backend}, "
           f"GitHub auth: {'yes' if github_token() else 'no - PRs disabled until GITHUB_TOKEN or gh auth login'})",
           flush=True)

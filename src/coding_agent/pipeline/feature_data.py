@@ -17,7 +17,19 @@ bug instances (schema.Demo), so the grader, evaluation and RL treat both alike:
     metadata            {"kind": "feature", "ticket", "source_commit", "context"}
 
 Changes whose tests don't fail before (FAIL_TO_PASS empty) aren't features the tests can grade and
-are skipped. `context` is the repo's memory (repos.memory_text) when `--memory` points at the web
+are skipped.
+
+Fairness. Hidden tests from history call the original author's names: a ticket that says "add a
+coupon expiry check" doesn't say the tests import `is_expired(coupon, now)`. A correct
+implementation under another name fails, and RL would punish it. Two guards:
+
+    interface hints  (default on) the public functions / classes the change adds *and* the hidden
+                     tests use, with their signatures and files, are appended to the task:
+                     "The tests for this will use: shopcart/coupons.py: def is_expired(coupon, now)".
+                     That pins names without giving away the implementation.
+    solvability      (--solve-model M --attempts k --yes) the model tries each instance k times; one
+                     that no attempt resolves is dropped (still ambiguous, or too hard to teach from),
+                     and the rest record metadata.solve_rate, which the RL curriculum can use. `context` is the repo's memory (repos.memory_text) when `--memory` points at the web
 app's data, so training sees the same task as the web app.
 """
 from __future__ import annotations
@@ -31,6 +43,7 @@ from pathlib import Path
 from ..env import RepoEnv, split_patch
 from ..schema import Demo
 
+DEF = re.compile(r"^(\s*)(?:async\s+)?(def|class)\s+([A-Za-z]\w*)")
 KEY = re.compile(r"\b([A-Z][A-Z0-9_]+-\d+)\b")
 MERGE_LINE = re.compile(r"^Merge (pull request|branch) .*$", re.M)
 
@@ -62,12 +75,54 @@ def problem_statement(c: dict, fetch=None) -> tuple[str, str | None]:
     key = m.group(1) if m else None
     if key and fetch is not None:
         try:
-            return fetch(key).text(), key
+            return fetch(key).for_agent(), key   # fenced as in the web app
         except Exception as e:  # noqa: BLE001 - fall back to the message
             print(f"  {key}: couldn't read the ticket ({e}); using the commit message", file=sys.stderr)
     subject = c["subject"] if not MERGE_LINE.match(c["subject"]) else ""
     text = "\n\n".join(p for p in (subject, MERGE_LINE.sub("", c["body"]).strip()) if p)
     return text or c["subject"], key
+
+
+def _added_definitions(src_patch: str) -> list[tuple[str, str, str]]:
+    """(file, name, signature) for each public def / class the patch adds, signature joined across lines."""
+    out, path, lines = [], None, src_patch.splitlines()
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("+++ "):
+            path = ln[6:] if ln.startswith("+++ b/") else None
+        elif ln.startswith("+") and not ln.startswith("+++") and path and path.endswith(".py"):
+            m = DEF.match(ln[1:])
+            if m:
+                sig, j = ln[1:].strip(), i
+                while not sig.rstrip().endswith(":") and j + 1 < len(lines) and lines[j + 1].startswith("+") \
+                        and j - i < 12:                    # a signature split over several lines
+                    j += 1
+                    sig += " " + lines[j][1:].strip()
+                sig = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", re.sub(r",\s*\)", ")", sig)))
+                out.append((path, m.group(3), sig.rstrip(":").strip()))
+                i = j
+        i += 1
+    return out
+
+
+def interface_hints(src_patch: str, tests_patch: str) -> list[str]:
+    """Signatures of the definitions the change adds that its tests reference by name."""
+    added_test_text = "\n".join(ln[1:] for ln in tests_patch.splitlines()
+                                if ln.startswith("+") and not ln.startswith("+++"))
+    seen, out = set(), []
+    for path, name, sig in _added_definitions(src_patch):
+        if name in seen or not re.search(rf"\b{re.escape(name)}\b", added_test_text):
+            continue
+        seen.add(name)
+        out.append(f"{path}: {sig}")
+    return out
+
+
+def with_hints(statement: str, hints: list[str]) -> str:
+    if not hints:
+        return statement
+    return statement + "\n\nThe tests for this will use:\n" + "\n".join(f"- {h}" for h in hints)
 
 
 def _test_files(tests_patch: str) -> list[str]:
@@ -98,7 +153,7 @@ def label(repo: str, c: dict, test_cmd: str, backend: str = "auto") -> tuple[lis
 
 def build(repo: str, root: str = ".", since: str | None = None, max_n: int = 50,
           test_cmd: str = "python -m pytest -q -p no:cacheprovider", backend: str = "auto",
-          fetch=None, context: str = "", labeler=label) -> list[Demo]:
+          fetch=None, context: str = "", labeler=label, hints: bool = True) -> list[Demo]:
     path = Path(root) / repo
     name = path.resolve().name
     out = []
@@ -110,14 +165,31 @@ def build(repo: str, root: str = ".", since: str | None = None, max_n: int = 50,
         if not f2p:
             print(f"  skip {c['sha'][:8]} {c['subject'][:60]}: no test fails before the change", file=sys.stderr)
             continue
+        iface = interface_hints(c["src"], c["tests"]) if hints else []
         out.append(Demo(instance_id=f"{name}-feat-{c['sha'][:8]}", repo=repo, base_commit=c["parent"],
-                        problem_statement=statement, test_cmd=test_cmd, test_patch=c["tests"],
+                        problem_statement=with_hints(statement, iface), test_cmd=test_cmd, test_patch=c["tests"],
                         FAIL_TO_PASS=f2p, PASS_TO_PASS=p2p, patch=c["src"],
-                        metadata={"kind": "feature", "ticket": key, "source_commit": c["sha"],
+                        metadata={"kind": "feature", "ticket": key, "source_commit": c["sha"], "interface": iface,
                                   **({"context": context} if context else {})}))
         print(f"  {out[-1].instance_id}: {len(f2p)} fail-to-pass, {len(p2p)} pass-to-pass"
               + (f", ticket {key}" if key else ""), file=sys.stderr)
     return out
+
+
+def filter_solvable(demos: list[Demo], policy_factory, attempts: int = 4, root: str = ".", backend: str = "auto",
+                    max_steps: int = 40, workers: int = 1, pass_at_k=None) -> tuple[list[Demo], list[Demo]]:
+    """(kept, dropped): an instance no attempt resolves is dropped; kept ones record solve_rate."""
+    if pass_at_k is None:
+        from .rl import estimate_pass_at_k as pass_at_k
+    solved = pass_at_k(policy_factory, demos, k=attempts, root=root, max_steps=max_steps, backend=backend,
+                       workers=workers)
+    kept, dropped = [], []
+    for d in demos:
+        n = solved.get(d.instance_id, 0)
+        d.metadata["solve_rate"] = round(n / attempts, 3)
+        (kept if n else dropped).append(d)
+        print(f"  {d.instance_id}: {n}/{attempts} solved" + ("" if n else " - dropped"), file=sys.stderr)
+    return kept, dropped
 
 
 def cmd_feature_instances(a) -> int:
@@ -136,7 +208,16 @@ def cmd_feature_instances(a) -> int:
         else:
             print(f"no registered repo {slug!r} under {a.memory}; instances get no memory context (pass --slug)",
                   file=sys.stderr)
-    demos = build(a.repo, a.root, a.since, a.max, a.test_cmd, a.backend, fetch, context)
+    demos = build(a.repo, a.root, a.since, a.max, a.test_cmd, a.backend, fetch, context, hints=not a.no_hints)
+    if a.solve_model:
+        if not a.yes:
+            print(f"{len(demos)} instance(s) built. The solvability check runs {a.solve_model} {a.attempts} time(s) "
+                  "per instance; add --yes to run it. Writing them unfiltered.")
+        else:
+            from .. import policies
+            demos, dropped = filter_solvable(demos, lambda: policies.make_policy(a.solve_model, a.temperature),
+                                             a.attempts, a.root, a.backend, a.max_steps, a.workers)
+            print(f"solvability: kept {len(demos)}, dropped {len(dropped)} that no attempt resolved")
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w") as f:
         for d in demos:
@@ -157,4 +238,13 @@ def register(subparsers) -> None:
     f.add_argument("--backend", default="auto")
     f.add_argument("--memory", default=None, help="web app data dir (e.g. runs/web): add the repo's memory as context")
     f.add_argument("--slug", default=None, help="the repo's slug in the registry (default: folder name)")
+    f.add_argument("--no-hints", action="store_true",
+                   help="don't append the signatures the hidden tests use to the task")
+    f.add_argument("--solve-model", default=None,
+                   help="drop instances this model never resolves in --attempts tries (e.g. a strong teacher)")
+    f.add_argument("--attempts", type=int, default=4)
+    f.add_argument("--temperature", type=float, default=0.8)
+    f.add_argument("--max-steps", type=int, default=40)
+    f.add_argument("--workers", type=int, default=1)
+    f.add_argument("--yes", action="store_true", help="actually run the solvability check (calls the model)")
     f.set_defaults(fn=cmd_feature_instances)

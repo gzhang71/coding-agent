@@ -1,5 +1,6 @@
 """Registered repos: profiled once, one memory shared by bug fixes, features and the review agents."""
 import json
+import time
 import subprocess
 import threading
 
@@ -139,15 +140,39 @@ def test_dismissed_findings_are_remembered_for_the_analyst(tmp_path):
 def test_memory_notes_are_capped_deduped_and_deletable(tmp_path):
     reg = RP.RepoRegistry(tmp_path / "repos", P.ProfileStore(tmp_path / "profiles"))
     reg.add_notes("a/b", [{"text": f"note {i}", "source": "fix"} for i in range(RP.MAX_NOTES + 5)])
-    reg.add_notes("a/b", [{"text": "note 44", "source": "fix"}])            # already there
+    last = f"note {RP.MAX_NOTES + 4}"
+    reg.add_notes("a/b", [{"text": last, "source": "fix"}])                 # already there
     notes = reg.notes("a/b")
-    assert len(notes) == RP.MAX_NOTES and notes[0]["text"] == "note 5" and notes[-1]["text"] == "note 44"
+    assert len(notes) == RP.MAX_NOTES and notes[0]["text"] == "note 5" and notes[-1]["text"] == last
     reg.delete_note("a/b", 0)
     assert reg.notes("a/b")[0]["text"] == "note 6"
     with pytest.raises(ValueError):
         reg.delete_note("a/b", 999)
     text = RP.memory_text({}, reg.notes("a/b"))
-    assert text.count("\n- [fix, ") == RP.NOTES_IN_PROMPT and text.index("note 44") < text.index("note 43")
+    assert text.count("\n- [fix, ") == RP.NOTES_IN_PROMPT
+    assert text.index(last) < text.index(f"note {RP.MAX_NOTES + 3}") and "newest first" in text
+
+
+def test_notes_are_picked_by_relevance_to_the_task():
+    t = time.time() - 3600
+    notes = [{"t": t, "source": "fix", "text": "Fix: coupon expiry off by a day. Changed shopcart/coupons.py.",
+              "files": ["shopcart/coupons.py"]},
+             {"t": t + 1, "source": "feature", "text": "Feature: paginate orders. Changed shopcart/pagination.py.",
+              "files": ["shopcart/pagination.py"]},
+             {"t": t + 2, "source": "you", "text": "The user dismissed the analysis finding 'inventory can go negative'"}]
+    notes += [{"t": t + 10 + i, "source": "fix", "text": f"Fix: unrelated thing {i}. Changed misc/m{i}.py.",
+               "files": [f"misc/m{i}.py"]} for i in range(30)]
+    shown, ranked = RP.select_notes(notes, "Coupons with an expiry date in the past are still accepted by is_valid "
+                                           "in shopcart/coupons.py", k=5)
+    assert ranked and shown[0]["text"].startswith("Fix: coupon expiry") and len(shown) == 5
+    assert shown[1]["text"] == "Fix: unrelated thing 29. Changed misc/m29.py."      # the rest: newest fill
+    shown, ranked = RP.select_notes(notes, "Inventory stock can drop below zero", k=3)
+    assert ranked and "inventory can go negative" in shown[0]["text"]
+    shown, ranked = RP.select_notes(notes, "", k=3)
+    assert not ranked and [n["t"] for n in shown] == [t + 39, t + 38, t + 37]
+    text = RP.memory_text({}, notes, query="pagination of orders")
+    assert "most related to this task first" in text
+    assert text.index("paginate orders") < text.index("unrelated thing 29")
 
 
 def test_profiles_from_before_the_registry_are_adopted(tmp_path):
@@ -196,3 +221,75 @@ def test_http_register_view_and_edit_memory(tmp_path):
         assert code == 200
     finally:
         httpd.shutdown()
+
+
+def test_pr_outcomes_confirm_or_doubt_notes_and_old_notes_expire(tmp_path):
+    reg = RP.RepoRegistry(tmp_path / "repos", P.ProfileStore(tmp_path / "profiles"))
+    now = time.time()
+    reg.add_notes("a/b", [
+        {"text": "Fix: coupons expire a day late. Changed shop/coupons.py.", "ref": "j1", "source": "fix",
+         "files": ["shop/coupons.py"]},
+        {"text": "Fix: coupons reject valid codes. Changed shop/coupons.py.", "ref": "j2", "source": "fix",
+         "files": ["shop/coupons.py"]},
+        {"text": "Feature: old coupons thing. Changed shop/coupons.py.", "ref": "j3", "source": "feature",
+         "t": now - (RP.NOTE_TTL_DAYS + 1) * 86400},
+        {"text": "The user dismissed the analysis finding 'coupons are case sensitive'", "ref": "j4", "source": "you",
+         "t": now - 400 * 86400}])
+    assert reg.settle("a/b", "j1", "merged") == 1 and reg.settle("a/b", "j2", "closed") == 1
+    assert reg.settle("a/b", "j1", "merged") == 0 and reg.settle("a/b", "j4", "closed") == 0   # yours stay yours
+    text = reg.context("a/b", {}, query="coupons in shop/coupons.py")
+    assert "old coupons thing" not in text                                    # expired, never confirmed
+    assert "coupons are case sensitive" in text                               # yours never expire
+    assert text.index("expire a day late. Changed shop/coupons.py. (its PR was merged)") \
+        < text.index("reject valid codes. Changed shop/coupons.py. (its PR was closed without merging: doubtful)")
+    reg.settle("a/b", "j3", "merged")
+    assert "old coupons thing" in reg.context("a/b", {})                     # a merged PR keeps it alive
+
+
+def test_sync_prs_settles_merged_and_closed_prs(tmp_path):
+    states = {1: {"state": "closed", "merged": True}, 2: {"state": "closed", "merged": False}, 3: {"state": "open"}}
+
+    class Forge:
+        def __init__(self, ref, wd):
+            pass
+
+        def pr(self, number):
+            if number == 4:
+                raise OSError("rate limited")
+            return states[number]
+
+    runner = J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda m: None,
+                         forge_factory=Forge)
+    job = runner.store.create(J.JobConfig(repo_url="https://github.com/acme/shop"))
+    job.repo = {"slug": "acme/shop"}
+    job.bugs = [J.Bug(f"t{i}", f"bug {i}", "tests", "ps", status="verified",
+                      pr={"state": "open", "number": i, "url": f"https://github.com/acme/shop/pull/{i}"})
+                for i in (1, 2, 3, 4)]
+    runner.store.save(job)
+    runner.repos.add_notes("acme/shop", [{"text": f"Fix: bug {i}. Changed a.py.", "ref": job.id, "bug": f"t{i}",
+                                          "source": "fix"} for i in (1, 2)])
+    assert runner.sync_prs() == {"checked": 3, "merged": 1, "closed": 1, "errors": 1}
+    assert [b.pr["state"] for b in job.bugs] == ["merged", "closed", "open", "open"]
+    assert [n["outcome"] for n in runner.repos.notes("acme/shop")] == ["merged", "closed"]   # each its own PR's
+    assert runner.sync_prs()["checked"] == 1                                   # settled PRs aren't asked again
+
+
+def test_update_layout_follows_moved_code(tmp_path):
+    repo = tmp_path / "r"
+    for path, text in {"shop/__init__.py": "", "shop/cart.py": '"""Carts."""\n', "shop/old.py": "",
+                       "shop/payments/__init__.py": '"""Payment providers and refunds."""\n',
+                       "shop/payments/stripe.py": "", "shop/payments/refunds.py": "",
+                       "shop/tax.py": '"""Sales tax by region."""\n', "tests/test_cart.py": ""}.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    m = {"overview": "o", "layout": [{"path": "shop/cart.py", "what": "carts"}, {"path": "shop/old.py", "what": "x"},
+                                     {"path": "shop/gone.py", "what": "deleted since"}, {"path": "tests/", "what": "t"}]}
+    new, delta = P.update_layout(m, repo)
+    assert delta["removed"] == ["shop/gone.py"]
+    assert {"path": "shop/payments/", "what": "Payment providers and refunds. (added since the profile)"} in new["layout"]
+    assert {"path": "shop/tax.py", "what": "Sales tax by region. (added since the profile)"} in new["layout"]
+    assert "shop/__init__.py" not in delta["added"] and new["overview"] == "o"
+    again, delta2 = P.update_layout(new, repo)
+    assert delta2 == {"added": [], "removed": []} and again is new

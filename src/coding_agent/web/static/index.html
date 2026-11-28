@@ -38,6 +38,14 @@ const api = async (path, opts = {}) => {
 };
 function setOffline(on) { const el = document.getElementById("offline"); if (el) el.hidden = !on; }
 const ACTIVE = new Set(["queued", "ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
+function revisionNote(rev) {
+  if (!rev || !rev.first_review) return "";
+  const fr = rev.first_review;
+  const what = {resolved: "the coding agent revised it; this second review no longer blocks",
+    still_blocked: "the coding agent revised it; still blocked", reverted: "the revision broke tests or checks and was discarded",
+    unchanged: "the coding agent made no changes"}[rev.outcome] || "";
+  return `<div class="hint" style="margin-top:6px">First review: ${fr.blocking || 0} blocking, risk ${esc(fr.risk || "?")} · ${what}</div>`;
+}
 const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying", "reviewing_code"]);
 const REVIEWABLE = new Set(["needs_review", "rejected"]);
 const LABEL = {queued: "queued", cloning: "cloning", setup: "installing deps", discovering: "finding bugs", fixing: "fixing",
@@ -105,6 +113,7 @@ function renderNew(prefill = {}) {
         <label><input type="radio" name="prmode" value="review" checked> <span id="pr_review_label">Let me review each fix, then open PRs</span></label>
         <label><input type="radio" name="prmode" value="auto"> <span id="pr_auto_label"></span></label>
         <label class="feature-only"><input type="checkbox" id="review" ${prefill.review === false ? "" : "checked"}> Review agent checks the change before the PR <span class="hint">(an agent that didn't write it reads the request and the diff; a blocking comment or high risk means no automatic PR)</span></label>
+        <label class="feature-only"><input type="checkbox" id="review_fix" ${prefill.review_fix === false ? "" : "checked"}> If the review blocks it, let the coding agent address the findings once <span class="hint">(re-tested and reviewed again; a revision that breaks tests is thrown away)</span></label>
         <label class="ticket-only"><input type="checkbox" id="ticket_update" ${prefill.ticket_update === false ? "" : "checked"}> Update the ticket when the PR opens <span class="hint">(comment with the PR link and the result, and move it to its review state)</span></label>
       </div>
       <details>
@@ -189,7 +198,7 @@ function renderNew(prefill = {}) {
     if (kind === "bugs" && !description && !ticket && !sources.length && !analyze) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
     const body = {repo_url: $("#repo_url").value.trim(), kind, ticket,
       bug_description: kind === "bugs" ? description : null, feature_description: kind === "feature" ? description : null,
-      review: $("#review").checked, ticket_update: $("#ticket_update").checked,
+      review: $("#review").checked, review_fix: $("#review_fix").checked, ticket_update: $("#ticket_update").checked,
       analyze, model: $("#model").value, branch: $("#branch").value.trim() || null,
       max_bugs: +$("#max_bugs").value, sources, auto_pr: document.querySelector("input[name=prmode]:checked").value === "auto",
       test_cmd: $("#test_cmd").value.trim(), setup_cmd: $("#setup_cmd").value.trim() || null,
@@ -283,6 +292,7 @@ function bugCard(job, b) {
       <div class="head">Review agent: risk ${esc(cr.risk)}${cr.blocking ? ` · ${cr.blocking} blocking` : ""}${cr.blocking || cr.risk === "high" ? " · no automatic PR" : ""}</div>
       ${cr.summary ? `<div>${esc(cr.summary)}</div>` : ""}
       ${cr.comments && cr.comments.length ? `<ul class="crc">${cr.comments.map(c => `<li><span class="sev s-${esc(c.severity)}">${esc(c.severity)}</span> <code>${esc(c.path)}${c.line ? ":" + esc(c.line) : ""}</code> ${esc(c.body)}</li>`).join("")}</ul>` : ""}
+      ${revisionNote(b.revision)}
     </div>` : cr.error ? `<div class="prerr">Review agent didn't finish: ${esc(cr.error)} · no automatic PR</div>` : "";
   const running = ["fixing", "verifying", "reviewing", "reviewing_code"].includes(b.status);
   const live = (running || b.status === "checking") ? `<div class="live">${b.status === "checking" ? "running the repo's checks on the changed files…" : b.status === "verifying" ? "re-running the test suite with the fix…"
@@ -420,7 +430,7 @@ function renderJob(job) {
   $("#rerun").onclick = () => {
     const c = job.config;
     nextPrefill = {repo_url: c.repo_url, kind: c.kind, ticket: c.ticket, analyze: c.analyze, profile: c.profile,
-                   review: c.review, ticket_update: c.ticket_update,
+                   review: c.review, review_fix: c.review_fix, ticket_update: c.ticket_update,
                    description: c.kind === "feature" ? c.feature_description : c.bug_description};
     location.hash = "#/new";   // route() renders the form with nextPrefill
   };
