@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent import sandbox as sb
-from repo_fix_agent import sft
-from repo_fix_agent.pipeline import sft_data as S
-from repo_fix_agent.policies import StudentServingConfig, apply_context_budget, LocalModelPolicy
-from repo_fix_agent.schema import Action, Demo, Step, save_demos
+from coding_agent import sandbox as sb
+from coding_agent import sft
+from coding_agent.pipeline import sft_data as S
+from coding_agent.policies import StudentServingConfig, apply_context_budget, LocalModelPolicy
+from coding_agent.schema import Action, Demo, Step, save_demos
 
 PAGINATION = '''def paginate(items, page, per_page):
     """Return the items on a 1-indexed page."""

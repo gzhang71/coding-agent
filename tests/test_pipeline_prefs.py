@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from repo_fix_agent import sandbox as sb
-from repo_fix_agent.pipeline import preferences as P
-from repo_fix_agent.pipeline.sft_data import read_jsonl
-from repo_fix_agent.schema import Action, Step, save_demos
+from coding_agent import sandbox as sb
+from coding_agent.pipeline import preferences as P
+from coding_agent.pipeline.sft_data import read_jsonl
+from coding_agent.schema import Action, Step, save_demos
 
 try:
     from test_pipeline_sft import PATCH, make_demo

@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent.grader import validate_instance
-from repo_fix_agent.pipeline import augment as A
-from repo_fix_agent.schema import Demo, load_demos, save_demos
+from coding_agent.grader import validate_instance
+from coding_agent.pipeline import augment as A
+from coding_agent.schema import Demo, load_demos, save_demos
 
 TEST_CMD = "python -m pytest -q -p no:cacheprovider"
 
@@ -21,7 +21,7 @@ TEST_CMD = "python -m pytest -q -p no:cacheprovider"
 def _restore_sandbox_warn_once():
     """grade() goes through make_sandbox("auto"), which flips sandbox's warn-once globals; restore
     them so tests elsewhere that assert on those warnings are not order-dependent."""
-    from repo_fix_agent import sandbox as sb
+    from coding_agent import sandbox as sb
     saved = sb._warned_fallback, sb._warned_network
     yield
     sb._warned_fallback, sb._warned_network = saved

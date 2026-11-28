@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from repo_fix_agent.pipeline import difficulty as D
-from repo_fix_agent.pipeline import sft_data as S
-from repo_fix_agent.schema import load_demos
+from coding_agent.pipeline import difficulty as D
+from coding_agent.pipeline import sft_data as S
+from coding_agent.schema import load_demos
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
 

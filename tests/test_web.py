@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent.policies import ScriptedPolicy
-from repo_fix_agent.schema import Action
-from repo_fix_agent.web import analysis as A
-from repo_fix_agent.web import forge as F
-from repo_fix_agent.web import profile as P
-from repo_fix_agent.web import jobs as J
-from repo_fix_agent.web.server import serve
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import Action
+from coding_agent.web import analysis as A
+from coding_agent.web import forge as F
+from coding_agent.web import profile as P
+from coding_agent.web import jobs as J
+from coding_agent.web.server import serve
 
 G = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
@@ -552,7 +552,7 @@ def _req(url, method="GET", body=None, headers=None):
 def test_http_flow(server, remote):
     base, runner = server
     code, html, _ = _req(base + "/")
-    assert code == 200 and b"<title>Repo Fix</title>" in html
+    assert code == 200 and b"<title>Coding Agent</title>" in html
     code, cfg, _ = _req(base + "/api/config")
     assert code == 200 and json.loads(cfg)["backend"] == "local"
     assert _req(base + "/api/jobs", "POST", {})[0] == 400

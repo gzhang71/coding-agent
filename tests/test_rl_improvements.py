@@ -5,13 +5,13 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from repo_fix_agent import agent as A
-from repo_fix_agent.env import RepoEnv
-from repo_fix_agent.pipeline import rl as RL
-from repo_fix_agent.pipeline import rl_rewards as RR
-from repo_fix_agent.pipeline import training as T
-from repo_fix_agent.policies import ScriptedPolicy
-from repo_fix_agent.schema import Action, load_demos
+from coding_agent import agent as A
+from coding_agent.env import RepoEnv
+from coding_agent.pipeline import rl as RL
+from coding_agent.pipeline import rl_rewards as RR
+from coding_agent.pipeline import training as T
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import Action, load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -135,7 +135,7 @@ def test_notice_in_run_agent_and_rl_env(pag):
 
 
 def test_student_config_notice_off_and_50_steps():
-    from repo_fix_agent.policies import StudentServingConfig
+    from coding_agent.policies import StudentServingConfig
     cfg = StudentServingConfig.load(ROOT / "configs/models.yaml")
     assert cfg.step_notice == 0 and cfg.agent_options().step_notice == 0     # off after baseline v4
     assert cfg.max_steps == 50
@@ -148,7 +148,7 @@ def test_plan_uses_new_rl_settings(tmp_path):
 
 
 def test_sft_rendering_adds_notice_once(pag):
-    from repo_fix_agent import sft
+    from coding_agent import sft
     short = dataclasses.replace(pag, trajectory=pag.trajectory[:3])
     msgs = sft.render_messages(short, step_notice=8, max_steps=3)
     tool_obs = [m["content"] for m in msgs if m["role"] == "tool"]

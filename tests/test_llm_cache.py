@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from repo_fix_agent import envfile, llm_cache
-from repo_fix_agent.policies import LocalModelPolicy, StudentServingConfig
+from coding_agent import envfile, llm_cache
+from coding_agent.policies import LocalModelPolicy, StudentServingConfig
 
 
 @pytest.fixture

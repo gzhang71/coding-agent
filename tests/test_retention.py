@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent import env as E
-from repo_fix_agent.pipeline import retention as RT
-from repo_fix_agent.pipeline import training as T
-from repo_fix_agent.rundb import RunDB
-from repo_fix_agent.schema import load_demos
+from coding_agent import env as E
+from coding_agent.pipeline import retention as RT
+from coding_agent.pipeline import training as T
+from coding_agent.rundb import RunDB
+from coding_agent.schema import load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,7 +80,7 @@ def test_forgetting_check_cli_and_retain_set_from_run(pag, tmp_path, capsys):
     for iid, x, y in (("i1", True, True), ("i2", True, False), ("i3", False, True)):
         db.add_result(b, _res(iid, x))
         db.add_result(a, _res(iid, y))
-    from repo_fix_agent.schema import Demo
+    from coding_agent.schema import Demo
     db.add_episode(b, Demo.from_dict(_ep(pag, 0, True)))
     db.close()
     p = argparse.ArgumentParser()

@@ -1,7 +1,7 @@
 """Paraphrased queries (no shared content words with the target issue): rank of the target."""
 import sys
-from repo_fix_agent.schema import load_demos
-from repo_fix_agent.pipeline.retrieval import RetrievalIndex
+from coding_agent.schema import load_demos
+from coding_agent.pipeline.retrieval import RetrievalIndex
 Q = {
  "seed-001-pagination-offset": "Browsing results: screen two never shows the first ten entries, they are just gone",
  "seed-012-querystring-plus-decoding": "Typing a query containing a plus symbol loses that symbol on the server side",

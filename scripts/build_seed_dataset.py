@@ -29,11 +29,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from repo_fix_agent.agent import run_agent  # noqa: E402
-from repo_fix_agent.env import RepoEnv  # noqa: E402
-from repo_fix_agent.grader import _run_tests  # noqa: E402
-from repo_fix_agent.policies import ScriptedPolicy  # noqa: E402
-from repo_fix_agent.schema import Demo, save_demos  # noqa: E402
+from coding_agent.agent import run_agent  # noqa: E402
+from coding_agent.env import RepoEnv  # noqa: E402
+from coding_agent.grader import _run_tests  # noqa: E402
+from coding_agent.policies import ScriptedPolicy  # noqa: E402
+from coding_agent.schema import Demo, save_demos  # noqa: E402
 from seed_specs import load_specs  # noqa: E402
 from seed_specs._helpers import TEST_CMD, d  # noqa: E402
 

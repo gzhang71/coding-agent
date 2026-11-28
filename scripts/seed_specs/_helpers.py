@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from repo_fix_agent.schema import Action  # noqa: E402
+from coding_agent.schema import Action  # noqa: E402
 
 TEST_CMD = "python -m pytest -q -p no:cacheprovider"
 

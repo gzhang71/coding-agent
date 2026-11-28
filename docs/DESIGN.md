@@ -1,4 +1,4 @@
-# Repo Fix Agent: Problem Setup & Design
+# Coding Agent: Problem Setup & Design
 
 ## 1. Problem statement
 
@@ -116,7 +116,7 @@ These are deliberately small, to exercise the pipeline end to end. They are **no
 real eval instances should come from the engineer demos on your own repos.
 
 Detailed options for using the demo data: [DEMO_DATA_PROPOSALS.md](DEMO_DATA_PROPOSALS.md). Each proposal
-is implemented as a module in `src/repo_fix_agent/pipeline/` (map in §7 of that doc).
+is implemented as a module in `src/coding_agent/pipeline/` (map in §7 of that doc).
 
 ## 6. Next steps
 1. Convert a 200-demo sample of the engineer data → validate → measure the drop rate.

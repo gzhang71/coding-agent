@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:  # allow running without `pip install -e .`
     sys.path.insert(0, str(ROOT / "src"))
 
-from repo_fix_agent.tools import TOOL_NAMES, TOOLS, ToolOutput, ToolState, execute_tool  # noqa: E402
+from coding_agent.tools import TOOL_NAMES, TOOLS, ToolOutput, ToolState, execute_tool  # noqa: E402
 
 
 @dataclass

@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent.pipeline import retrieval as R
-from repo_fix_agent.pipeline.verifier import ExcludedInstanceError
-from repo_fix_agent.schema import load_demos, save_demos
+from coding_agent.pipeline import retrieval as R
+from coding_agent.pipeline.verifier import ExcludedInstanceError
+from coding_agent.schema import load_demos, save_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT / "data/demos/seed.jsonl"

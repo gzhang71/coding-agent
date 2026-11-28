@@ -1,4 +1,4 @@
-# repo-fix-agent
+# coding-agent
 
 A bug-fixing agent you can plug onto any repository, plus the tooling to make a small, cheap
 **student** model as good as a strong **teacher**: evaluation, data pipelines built on 10k engineer
@@ -343,7 +343,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 ## Layout
 
 ```
-src/repo_fix_agent/
+src/coding_agent/
   agent.py        agent loop, system prompt, AgentOptions (spec check, submit gate)
   tools.py        action space: bash, view_file, str_replace, create_file, search, find_files,
                   insert, undo_edit, run_tests, submit

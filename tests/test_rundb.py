@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent import cli
-from repo_fix_agent import rundb as R
-from repo_fix_agent.policies import ScriptedPolicy
-from repo_fix_agent.schema import load_demos
+from coding_agent import cli
+from coding_agent import rundb as R
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 IDS = ["seed-001-pagination-offset", "seed-003-leap-year-century"]
@@ -89,7 +89,7 @@ def test_eval_records_run_episodes_and_resumes(tmp_path, monkeypatch, capsys):
     # export feeds the pipeline (difficulty-weights reads results or episodes)
     exp = tmp_path / "eps.jsonl"
     assert cli.main(["db", "--db", str(dbp), "export", run["run_id"], "--what", "episodes", "--out", str(exp)]) == 0
-    from repo_fix_agent.pipeline.difficulty import pass_counts
+    from coding_agent.pipeline.difficulty import pass_counts
     assert pass_counts([json.loads(x) for x in exp.read_text().splitlines()]) == {i: (1, 1) for i in IDS}
     db.close()
 

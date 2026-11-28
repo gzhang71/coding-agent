@@ -132,7 +132,7 @@ class GitHubForge(LocalForge):
         req = urllib.request.Request(
             self.API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
             headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
-                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "repo-fix-agent"})
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "coding-agent"})
         try:
             with self._open(req, timeout=30) as resp:
                 raw = resp.read()

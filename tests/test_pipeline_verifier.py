@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent import policies
-from repo_fix_agent.pipeline import verifier as V
-from repo_fix_agent.policies import ScriptedPolicy
-from repo_fix_agent.schema import Action, Step, load_demos, save_demos
+from coding_agent import policies
+from coding_agent.pipeline import verifier as V
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import Action, Step, load_demos, save_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT / "data/demos/seed.jsonl"
@@ -19,7 +19,7 @@ SEED = ROOT / "data/demos/seed.jsonl"
 def _restore_sandbox_warning_flag(monkeypatch):
     # grader.grade uses the "auto" backend, which flips sandbox's warn-once flag; restore it so
     # test_sandbox's fallback-warning test is unaffected by test ordering.
-    from repo_fix_agent import sandbox
+    from coding_agent import sandbox
     monkeypatch.setattr(sandbox, "_warned_fallback", getattr(sandbox, "_warned_fallback", False))
 
 

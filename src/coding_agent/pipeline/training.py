@@ -335,7 +335,7 @@ def cmd_student_train(a) -> int:
         print(f"{st.name} costs money ({st.paid}). Re-run with --yes to proceed.\n  repo-fix {' '.join(st.argv)}")
         return 3
     round_dir.mkdir(parents=True, exist_ok=True)
-    argv = [sys.executable, "-m", "repo_fix_agent.cli", *st.argv]
+    argv = [sys.executable, "-m", "coding_agent.cli", *st.argv]
     print("+ " + " ".join(shlex.quote(x) for x in argv[2:]), flush=True)
     return subprocess.call(argv)
 

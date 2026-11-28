@@ -4,8 +4,8 @@ import re
 
 import pytest
 
-from repo_fix_agent import dashboard as DB
-from repo_fix_agent.rundb import RunDB
+from coding_agent import dashboard as DB
+from coding_agent.rundb import RunDB
 
 
 def _r(iid, ok, diff="easy", **kw):

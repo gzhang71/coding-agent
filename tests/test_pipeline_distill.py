@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent import grader, sandbox
-from repo_fix_agent.pipeline import distill as D
-from repo_fix_agent.policies import ScriptedPolicy
-from repo_fix_agent.schema import Action, Demo, Step, load_demos, save_demos
+from coding_agent import grader, sandbox
+from coding_agent.pipeline import distill as D
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import Action, Demo, Step, load_demos, save_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = ROOT / "data" / "demos" / "seed.jsonl"
@@ -21,7 +21,7 @@ PAG, LEAP = "seed-001-pagination-offset", "seed-003-leap-year-century"
 def _no_submit_gate(monkeypatch):
     """These tests replay fixed gold scripts, which run the suite but no scratch_*.py repro, so the
     submit gate would bounce their submit. The gate itself is tested in test_student_improve.py."""
-    from repo_fix_agent import agent
+    from coding_agent import agent
     monkeypatch.setattr(agent.SubmitGate, "intercept", lambda self, tool: None)
 
 @pytest.fixture(autouse=True)

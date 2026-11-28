@@ -10,16 +10,16 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from repo_fix_agent import agent as A
-from repo_fix_agent import evaluation as EV
-from repo_fix_agent import policies as P
-from repo_fix_agent.env import RepoEnv
-from repo_fix_agent.pipeline import onpolicy as OP
-from repo_fix_agent.pipeline import rerank as RR
-from repo_fix_agent.pipeline import sft_data as S
-from repo_fix_agent.pipeline import training as T
-from repo_fix_agent.policies import ScriptedPolicy, StudentServingConfig
-from repo_fix_agent.schema import Action, Demo, Step, load_demos
+from coding_agent import agent as A
+from coding_agent import evaluation as EV
+from coding_agent import policies as P
+from coding_agent.env import RepoEnv
+from coding_agent.pipeline import onpolicy as OP
+from coding_agent.pipeline import rerank as RR
+from coding_agent.pipeline import sft_data as S
+from coding_agent.pipeline import training as T
+from coding_agent.policies import ScriptedPolicy, StudentServingConfig
+from coding_agent.schema import Action, Demo, Step, load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 

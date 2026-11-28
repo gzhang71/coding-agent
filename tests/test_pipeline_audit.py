@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from repo_fix_agent import grader, sandbox  # noqa: E402
-from repo_fix_agent.grader import GradeResult  # noqa: E402
-from repo_fix_agent.pipeline import audit  # noqa: E402
-from repo_fix_agent.schema import Action, Demo, Step, load_demos  # noqa: E402
+from coding_agent import grader, sandbox  # noqa: E402
+from coding_agent.grader import GradeResult  # noqa: E402
+from coding_agent.pipeline import audit  # noqa: E402
+from coding_agent.schema import Action, Demo, Step, load_demos  # noqa: E402
 
 SEED = ROOT / "data" / "demos" / "seed.jsonl"
 
@@ -396,7 +396,7 @@ def test_audit_runs_zero_skips_validation(demos):
 
 def test_cli_audit(demos, tmp_path, monkeypatch):
     src = tmp_path / "in.jsonl"
-    from repo_fix_agent.schema import save_demos
+    from coding_agent.schema import save_demos
     dup = copy.deepcopy(demos[0]); dup.instance_id = "zz-dup"
     save_demos(demos[:2] + [dup], src)
     monkeypatch.setattr(grader, "grade", fake_grade)

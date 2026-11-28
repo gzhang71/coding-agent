@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from repo_fix_agent.pipeline import split as sp  # noqa: E402
-from repo_fix_agent.schema import Demo, load_demos, save_demos  # noqa: E402
+from coding_agent.pipeline import split as sp  # noqa: E402
+from coding_agent.schema import Demo, load_demos, save_demos  # noqa: E402
 
 SEED = ROOT / "data" / "demos" / "seed.jsonl"
 BUG_TYPES = ["off-by-one", "logic-error", "error-handling", "state-update"]

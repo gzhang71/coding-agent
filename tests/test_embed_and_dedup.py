@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from repo_fix_agent.pipeline import audit as A
-from repo_fix_agent.pipeline import embed as E
-from repo_fix_agent.pipeline.retrieval import RetrievalIndex
-from repo_fix_agent.schema import Demo, load_demos
+from coding_agent.pipeline import audit as A
+from coding_agent.pipeline import embed as E
+from coding_agent.pipeline.retrieval import RetrievalIndex
+from coding_agent.schema import Demo, load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 

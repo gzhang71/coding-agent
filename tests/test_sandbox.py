@@ -9,8 +9,8 @@ import pytest
 # allow running without `pip install -e .` (lead may replace with pyproject `pythonpath = ["src"]`)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from repo_fix_agent import sandbox as sb
-from repo_fix_agent.sandbox import ExecResult, LocalSandbox, SandboxLimits, make_sandbox
+from coding_agent import sandbox as sb
+from coding_agent.sandbox import ExecResult, LocalSandbox, SandboxLimits, make_sandbox
 
 
 @pytest.fixture

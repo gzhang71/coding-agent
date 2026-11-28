@@ -308,7 +308,7 @@ seed-set baselines (85 / 98) are near the ceiling and won't carry over to harder
 
 ## 7. Implementation status
 
-Every proposal has a module in `src/repo_fix_agent/pipeline/` and a `repo-fix` command. All model
+Every proposal has a module in `src/coding_agent/pipeline/` and a `repo-fix` command. All model
 calls go through injected policies / `llm.TextLLM`, so each step is tested offline.
 
 | Section | Module | Command(s) | Status |

@@ -2,10 +2,10 @@
 import json
 from types import SimpleNamespace as NS
 
-from repo_fix_agent.agent import run_agent
-from repo_fix_agent.env import RepoEnv
-from repo_fix_agent.policies import LocalModelPolicy, StudentServingConfig, make_policy
-from repo_fix_agent.schema import load_demos
+from coding_agent.agent import run_agent
+from coding_agent.env import RepoEnv
+from coding_agent.policies import LocalModelPolicy, StudentServingConfig, make_policy
+from coding_agent.schema import load_demos
 
 
 def _tool_msg(name, args, content="", call_id="c1"):

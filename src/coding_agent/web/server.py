@@ -213,7 +213,7 @@ def cmd_serve(a) -> int:
         print(f"WARNING: listening on {a.host}; anyone who can reach it can push with your GitHub credentials.",
               file=sys.stderr)
     httpd = serve(a.host, a.port, a.jobs_dir, backend)
-    print(f"repo-fix UI on http://{a.host}:{httpd.server_address[1]}  (backend: {backend}, "
+    print(f"Coding Agent UI on http://{a.host}:{httpd.server_address[1]}  (backend: {backend}, "
           f"GitHub auth: {'yes' if github_token() else 'no - PRs disabled until GITHUB_TOKEN or gh auth login'})",
           flush=True)
     try:

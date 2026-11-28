@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent import sandbox as sb
-from repo_fix_agent.grader import GradeResult
-from repo_fix_agent.pipeline import audit as A
-from repo_fix_agent.pipeline import distill as D
-from repo_fix_agent.pipeline import rl
-from repo_fix_agent.pipeline.parallel import pmap
-from repo_fix_agent.policies import ScriptedPolicy
-from repo_fix_agent.schema import Action, load_demos
+from coding_agent import sandbox as sb
+from coding_agent.grader import GradeResult
+from coding_agent.pipeline import audit as A
+from coding_agent.pipeline import distill as D
+from coding_agent.pipeline import rl
+from coding_agent.pipeline.parallel import pmap
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import Action, load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,7 +39,7 @@ def test_scanner_finds(text, kind):
     "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",                       # git sha, no secret context
     "index c633ca9..a71270b 100644",
     "PYTHONDONTWRITEBYTECODE test_parse_handles_iso_week_year_boundary",
-    "src/repo_fix_agent/pipeline/augment.py",
+    "src/coding_agent/pipeline/augment.py",
     "id 123e4567-e89b-12d3-a456-426614174000",
     "https://user:password@example.com",
     "users: ann@x.io, a@b.io, bob@example.com, ci@build.test",                # fixture addresses

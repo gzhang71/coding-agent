@@ -50,7 +50,7 @@ def load_jsonl(paths: list[str]) -> list[dict]:
 def default_tools() -> list[dict]:
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-        from repo_fix_agent.sft import tools_as_functions
+        from coding_agent.sft import tools_as_functions
         return tools_as_functions()
     except Exception:  # noqa: BLE001
         return []
@@ -58,7 +58,7 @@ def default_tools() -> list[dict]:
 
 def _spans_module():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from repo_fix_agent import chat_spans
+    from coding_agent import chat_spans
     return chat_spans
 
 
@@ -74,7 +74,7 @@ def message_weights(messages: list[dict], objective: str, record: dict) -> list[
 
 class Encoder:
     """Chat-template rendering with per-token weights, via character spans of each message
-    (repo_fix_agent.chat_spans; a message's `reasoning_weight` scales its reasoning tokens)."""
+    (coding_agent.chat_spans; a message's `reasoning_weight` scales its reasoning tokens)."""
 
     def __init__(self, tok, max_len: int):
         self.tok, self.max_len, self.cs = tok, max_len, _spans_module()

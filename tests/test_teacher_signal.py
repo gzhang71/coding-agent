@@ -7,12 +7,12 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from repo_fix_agent import chat_spans as CS
-from repo_fix_agent.pipeline import onpolicy as OP
-from repo_fix_agent.pipeline import teacher_signal as TS
-from repo_fix_agent.pipeline import training as T
-from repo_fix_agent.policies import StudentServingConfig
-from repo_fix_agent.schema import Action, load_demos
+from coding_agent import chat_spans as CS
+from coding_agent.pipeline import onpolicy as OP
+from coding_agent.pipeline import teacher_signal as TS
+from coding_agent.pipeline import training as T
+from coding_agent.policies import StudentServingConfig
+from coding_agent.schema import Action, load_demos
 
 ROOT = Path(__file__).resolve().parents[1]
 

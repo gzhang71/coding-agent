@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from repo_fix_agent.pipeline import repro as R
-from repo_fix_agent.pipeline.audit import detect_leakage
-from repo_fix_agent.schema import Demo
+from coding_agent.pipeline import repro as R
+from coding_agent.pipeline.audit import detect_leakage
+from coding_agent.schema import Demo
 
 TEST_SRC = textwrap.dedent('''
     import pytest

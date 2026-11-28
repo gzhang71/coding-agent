@@ -1,5 +1,5 @@
 # Candidate models. Every candidate is benchmarked on the SAME held-out split with the SAME
-# harness (repo_fix_agent.agent + grader) before we commit to one. Don't trust published
+# harness (coding_agent.agent + grader) before we commit to one. Don't trust published
 # leaderboard numbers for selection; scaffold differences routinely move scores by 10-20 pts.
 #
 # Measured baselines on the 100 seed demos (docs/BASELINE.md):
