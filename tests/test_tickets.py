@@ -137,30 +137,53 @@ TICKET = T.Ticket("linear", "ENG-7", "Add mul()", "calc.ops needs mul(a, b).", "
 MUL_TEST = "from calc.ops import mul\n\ndef test_mul():\n    assert mul(3, 4) == 12\n"
 
 
+WEAK_TEST = "def test_mul():\n    assert 3 * 4 == 12\n"   # passes with or without mul()
+LOW_RISK = {"intent": "adds mul", "summary": "Does what the ticket asks.", "comments": [], "risk": "low",
+            "risk_reasons": ["small, tested"], "checked": ["ran the tests"]}
+
+
 class FeaturePolicy(ScriptedPolicy):
-    """Adds mul() (or a wrong one), a test for it, and a scratch file that must not ship."""
-    def __init__(self, impl="a * b", write_test=True):
+    """Adds mul() (or a wrong one), a test for it, and a scratch file that must not ship. As the
+    review agent (its system prompt says so), it writes `review` as its verdict."""
+    def __init__(self, impl="a * b", write_test=True, test=MUL_TEST, review=None):
         super().__init__([])
-        self.impl, self.write_test = impl, write_test
+        self.impl, self.write_test, self.test = impl, write_test, test
+        self.review = LOW_RISK if review is None else review
 
     tasks: list = []
+    review_tasks: list = []
 
     def reset(self, system, task):
+        if "You review a change before it becomes a pull request" in system:
+            FeaturePolicy.review_tasks.append(task)
+            content = json.dumps(self.review) if self.review else "not json"
+            self._steps = [("verdict", Action("create_file", {"path": "scratch_pr_review.json", "content": content})),
+                           ("done", Action("submit", {}))]
+            self._i = 0
+            return
         FeaturePolicy.tasks.append(task)
         steps = [("add", Action("str_replace", {"path": "calc/ops.py", "old_str": "def sub(a, b):",
                                                 "new_str": f"def mul(a, b):\n    return {self.impl}\n\n\ndef sub(a, b):"})),
                  ("scratch", Action("create_file", {"path": "scratch_try.py", "content": "print(1)\n"}))]
         if self.write_test:
-            steps.append(("test", Action("create_file", {"path": "tests/test_mul.py", "content": MUL_TEST})))
+            steps.append(("test", Action("create_file", {"path": "tests/test_mul.py", "content": self.test})))
         self._steps = steps + [("done", Action("submit", {}))]
         self._i = 0
 
 
-def _feature_runner(tmp_path, **policy):
-    RecordingForge.opened, FeaturePolicy.tasks = [], []
+REPORTS: list = []
+
+
+def _feature_runner(tmp_path, reporter=None, **policy):
+    RecordingForge.opened, FeaturePolicy.tasks, FeaturePolicy.review_tasks = [], [], []
+    REPORTS.clear()
+
+    def record(ticket, body):
+        REPORTS.append((ticket, body))
+        return {"commented": True, "moved_to": "In Review"}
     return J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda model: FeaturePolicy(**policy),
                        forge_factory=lambda ref, wd: RecordingForge(ref, wd),
-                       ticket_fetcher=lambda ref: TICKET)
+                       ticket_fetcher=lambda ref: TICKET, ticket_reporter=reporter or record)
 
 
 def test_feature_from_ticket_ships_its_tests_and_links_the_ticket(tmp_path):
@@ -183,7 +206,18 @@ def test_feature_from_ticket_ships_its_tests_and_links_the_ticket(tmp_path):
     [pr] = RecordingForge.opened                                 # auto_pr: implemented features get a PR
     assert pr["title"] == "ENG-7: Add mul()" and pr["branch"].startswith("repo-fix/ENG-7-")
     assert "## Ticket" in pr["body"] and "[ENG-7](https://linear.app/acme/issue/ENG-7)" in pr["body"]
-    assert "✅ `tests/test_mul.py::test_mul`" in pr["body"] and "## Bug report" not in pr["body"]
+    assert "✅ `tests/test_mul.py::test_mul` (fails without the change)" in pr["body"] and "## Bug report" not in pr["body"]
+    assert v["tests_check"] == {"ran": True, "fail_on_base": {"tests/test_mul.py::test_mul": True}, "n_fail_on_base": 1}
+    # the review agent saw the request, the diff and the checks; its verdict is in the PR
+    [rtask] = FeaturePolicy.review_tasks
+    assert "calc.ops needs mul(a, b)." in rtask and "def mul(a, b):" in rtask and "New tests: tests/test_mul.py::test_mul" in rtask
+    assert bug.code_review["risk"] == "low" and bug.code_review["blocking"] == 0
+    assert "## Review agent" in pr["body"] and "risk **low**" in pr["body"]
+    # the ticket heard about the PR
+    [(ticket, comment)] = REPORTS
+    assert ticket.key == "ENG-7" and "https://example.test/pr/1" in comment and "Result: implemented." in comment
+    assert "1 of them fail without the change" in comment and "Review agent: risk low" in comment
+    assert job.ticket["updates"][0]["moved_to"] == "In Review"
 
 
 def test_feature_without_tests_is_unverified_and_gets_no_auto_pr(tmp_path):
@@ -213,3 +247,112 @@ def test_bug_from_a_ticket(tmp_path):
     assert (bug.source, bug.title) == ("described", "Fix ENG-7: Add mul()")
     assert "tests/test_mul.py" not in bug.patch          # bug fixes still never ship test edits
     assert "passed_ids" not in job.baseline and "Find and fix the underlying bug" in bug.problem_statement
+
+
+def test_new_tests_that_pass_without_the_change_dont_count(tmp_path):
+    runner = _feature_runner(tmp_path, test=WEAK_TEST)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    auto_pr=True, profile=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert bug.verification["new_tests"] == {"tests/test_mul.py::test_mul": True}
+    assert bug.verification["tests_check"]["n_fail_on_base"] == 0
+    assert bug.status == "unverified" and RecordingForge.opened == []      # no automatic PR
+    assert "doesn't test it" in J._pr_body(job, bug)
+
+
+@pytest.mark.parametrize("review,why", [
+    ({**LOW_RISK, "risk": "medium", "comments": [{"path": "calc/ops.py", "line": 1, "body": "mul ignores floats",
+                                                  "severity": "blocking", "claim": "other"}]}, "blocking"),
+    ({**LOW_RISK, "risk": "high"}, "high risk"),
+    ({}, "no review written"),
+])
+def test_review_agent_can_stop_the_automatic_pr(tmp_path, review, why):
+    runner = _feature_runner(tmp_path, review=review)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    auto_pr=True, profile=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert bug.status == "implemented" and RecordingForge.opened == [] and REPORTS == [], why
+    assert bug.code_review.get("error") if not review else bug.code_review["risk"] == review["risk"]
+    runner.open_pr(job, bug, wait=True)                                    # the user can still open it
+    assert len(RecordingForge.opened) == 1 and len(REPORTS) == 1
+
+
+def test_review_and_ticket_update_can_be_turned_off(tmp_path):
+    runner = _feature_runner(tmp_path)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    auto_pr=True, profile=False, review=False, ticket_update=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert FeaturePolicy.review_tasks == [] and bug.code_review == {}
+    assert len(RecordingForge.opened) == 1 and REPORTS == [] and "updates" not in job.ticket
+
+
+def test_a_ticket_update_failure_doesnt_lose_the_pr(tmp_path):
+    def broken(ticket, body):
+        raise T.TicketError("couldn't comment on Linear ticket ENG-7: the token was rejected")
+    runner = _feature_runner(tmp_path, reporter=broken)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    auto_pr=True, profile=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert bug.pr["state"] == "open" and "token was rejected" in job.ticket["updates"][0]["error"]
+
+
+def test_split_patch():
+    patch = ("diff --git a/calc/ops.py b/calc/ops.py\n+x\n"
+             "diff --git a/tests/test_mul.py b/tests/test_mul.py\n+y\n"
+             "diff --git a/pkg/thing_test.py b/pkg/thing_test.py\n+z\n")
+    src, tests = J.split_patch(patch)
+    assert src == "diff --git a/calc/ops.py b/calc/ops.py\n+x\n"
+    assert "tests/test_mul.py" in tests and "thing_test.py" in tests and "calc/ops.py" not in tests
+
+
+# ---- writing back to the tracker (fake HTTP) -------------------------------------------------
+class SeqOpener:
+    def __init__(self, *bodies):
+        self.bodies, self.reqs = list(bodies), []
+
+    def __call__(self, req, timeout=0):
+        self.reqs.append(req)
+        body = json.dumps(self.bodies.pop(0)).encode()
+        return type("R", (), {"read": lambda s: body, "__enter__": lambda s: s, "__exit__": lambda s, *a: None})()
+
+
+def test_report_to_linear_comments_and_moves_to_review(no_trackers):
+    no_trackers.setenv("LINEAR_API_KEY", "lin_api_x")
+    t = T.Ticket("linear", "ENG-7", "Add mul()", id="uuid-7", state="Todo", review_state={"id": "st-r", "name": "In Review"})
+    op = SeqOpener({"data": {"commentCreate": {"success": True}}}, {"data": {"issueUpdate": {"success": True}}})
+    assert T.report(t, "PR: https://x/pr/1", opener=op) == {"commented": True, "moved_to": "In Review"}
+    sent = [json.loads(r.data) for r in op.reqs]
+    assert "commentCreate" in sent[0]["query"] and sent[0]["variables"] == {"id": "uuid-7", "body": "PR: https://x/pr/1"}
+    assert "issueUpdate" in sent[1]["query"] and sent[1]["variables"] == {"id": "uuid-7", "s": "st-r"}
+    already = T.Ticket("linear", "ENG-7", "t", id="u", state="In Review", review_state={"id": "st-r", "name": "In Review"})
+    op = SeqOpener({"data": {"commentCreate": {"success": True}}})
+    assert T.report(already, "hi", opener=op)["moved_to"] is None and len(op.reqs) == 1
+
+
+def test_linear_fetch_finds_the_review_state(no_trackers):
+    no_trackers.setenv("LINEAR_API_KEY", "lin_api_x")
+    states = [{"id": "a", "name": "Review later", "type": "backlog"}, {"id": "b", "name": "In Review", "type": "started"},
+              {"id": "c", "name": "Done", "type": "completed"}]
+    op = SeqOpener({"data": {"issue": {"id": "u1", "identifier": "ENG-1", "title": "t", "state": {"name": "Todo"},
+                                       "team": {"states": {"nodes": states}}}}})
+    t = T.fetch("ENG-1", op)
+    assert (t.id, t.state, t.review_state) == ("u1", "Todo", {"id": "b", "name": "In Review"})
+
+
+def test_report_to_jira_uses_a_review_transition(no_trackers):
+    no_trackers.setenv("JIRA_BASE_URL", JIRA)
+    no_trackers.setenv("JIRA_API_TOKEN", "tok")
+    t = T.Ticket("jira", "PROJ-4", "Export", state="In Progress")
+    op = SeqOpener({}, {"transitions": [{"id": "11", "name": "Done", "to": {"name": "Done"}},
+                                        {"id": "21", "name": "Ready for review", "to": {"name": "Code Review"}}]}, {})
+    assert T.report(t, "PR opened", opener=op) == {"commented": True, "moved_to": "Code Review"}
+    (c, g, p) = op.reqs
+    assert (c.get_method(), c.full_url, json.loads(c.data)) == ("POST", f"{JIRA}/rest/api/2/issue/PROJ-4/comment", {"body": "PR opened"})
+    assert (g.get_method(), g.full_url) == ("GET", f"{JIRA}/rest/api/2/issue/PROJ-4/transitions")
+    assert json.loads(p.data) == {"transition": {"id": "21"}}
+    op = SeqOpener({}, {"transitions": [{"id": "11", "name": "Done", "to": {"name": "Done"}}]})
+    assert T.report(t, "PR opened", opener=op)["moved_to"] is None          # no review state: comment only

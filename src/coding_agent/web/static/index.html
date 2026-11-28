@@ -38,14 +38,14 @@ const api = async (path, opts = {}) => {
 };
 function setOffline(on) { const el = document.getElementById("offline"); if (el) el.hidden = !on; }
 const ACTIVE = new Set(["queued", "ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
-const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying"]);
+const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying", "reviewing_code"]);
 const REVIEWABLE = new Set(["needs_review", "rejected"]);
 const LABEL = {queued: "queued", cloning: "cloning", setup: "installing deps", discovering: "finding bugs", fixing: "fixing",
   done: "done", failed: "failed", cancelled: "cancelled", verifying: "verifying", verified: "verified",
   unverified: "unverified", regressed: "regressed", no_fix: "no fix", open: "PR open", opening: "opening PR",
   analyzing: "analyzing", reviewing: "reviewing", needs_review: "needs your review", rejected: "reviewer: not a bug",
   approved: "approved", dismissed: "dismissed", profiling: "learning conventions", checking: "running checks",
-  ticket: "reading ticket", implemented: "implemented"};
+  ticket: "reading ticket", implemented: "implemented", reviewing_code: "review agent"};
 const isSingle = c => c.kind === "feature" || !!c.bug_description || !!c.ticket;
 const badge = s => `<span class="badge b-${esc(s)}">${esc(LABEL[s] || s)}</span>`;
 const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
@@ -104,6 +104,8 @@ function renderNew(prefill = {}) {
       <div class="checks">
         <label><input type="radio" name="prmode" value="review" checked> <span id="pr_review_label">Let me review each fix, then open PRs</span></label>
         <label><input type="radio" name="prmode" value="auto"> <span id="pr_auto_label"></span></label>
+        <label class="feature-only"><input type="checkbox" id="review" ${prefill.review === false ? "" : "checked"}> Review agent checks the change before the PR <span class="hint">(an agent that didn't write it reads the request and the diff; a blocking comment or high risk means no automatic PR)</span></label>
+        <label class="ticket-only"><input type="checkbox" id="ticket_update" ${prefill.ticket_update === false ? "" : "checked"}> Update the ticket when the PR opens <span class="hint">(comment with the PR link and the result, and move it to its review state)</span></label>
       </div>
       <details>
         <summary>Advanced</summary>
@@ -166,6 +168,8 @@ function renderNew(prefill = {}) {
     $("#pr_review_label").textContent = feature ? "Let me review the change, then open the PR" : "Let me review each fix, then open PRs";
     $("#pr_auto_label").innerHTML = feature ? `Open the PR automatically once it's implemented <span class="hint">(its new tests pass and nothing else breaks)</span>`
       : `Open PRs automatically for verified fixes <span class="hint">(high-confidence analysis findings always get one)</span>`;
+    document.querySelectorAll(".feature-only").forEach(el => el.hidden = !feature);
+    document.querySelectorAll(".ticket-only").forEach(el => el.hidden = !ticket);
     const steps = $("#max_steps");
     if (feature && steps.value === "40") steps.value = "60";
     if (!feature && steps.value === "60") steps.value = "40";
@@ -185,6 +189,7 @@ function renderNew(prefill = {}) {
     if (kind === "bugs" && !description && !ticket && !sources.length && !analyze) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
     const body = {repo_url: $("#repo_url").value.trim(), kind, ticket,
       bug_description: kind === "bugs" ? description : null, feature_description: kind === "feature" ? description : null,
+      review: $("#review").checked, ticket_update: $("#ticket_update").checked,
       analyze, model: $("#model").value, branch: $("#branch").value.trim() || null,
       max_bugs: +$("#max_bugs").value, sources, auto_pr: document.querySelector("input[name=prmode]:checked").value === "auto",
       test_cmd: $("#test_cmd").value.trim(), setup_cmd: $("#setup_cmd").value.trim() || null,
@@ -265,12 +270,21 @@ function bugCard(job, b) {
     const r = v.targets ? v.targets[t] : undefined;
     return `<li class="${r === true ? "y" : r === false ? "n" : "q"}">${r === true ? "✓" : r === false ? "✗" : "•"} ${esc(t)}</li>`;
   }).join("")}${b.tests.length > 12 ? `<li class="q">… ${b.tests.length - 12} more</li>` : ""}</ul>` : "";
-  const nt = Object.entries(v.new_tests || {});
-  const newTests = nt.length ? `<div class="hint" style="margin-top:8px">Tests added by this change</div><ul class="tests">${nt.slice(0, 12).map(([t, ok]) =>
-    `<li class="${ok ? "y" : "n"}">${ok ? "✓" : "✗"} ${esc(t)}</li>`).join("")}${nt.length > 12 ? `<li class="q">… ${nt.length - 12} more</li>` : ""}</ul>` : "";
-  const running = b.status === "fixing" || b.status === "verifying" || b.status === "reviewing";
+  const nt = Object.entries(v.new_tests || {}), tc = v.tests_check || {}, fob = tc.fail_on_base || {};
+  const newTests = nt.length ? `<div class="hint" style="margin-top:8px">Tests added by this change${tc.ran ? " · each one run again without the change"
+      : tc.skipped ? ` · couldn't run them without the change (${esc(tc.skipped)})` : ""}</div><ul class="tests">${nt.slice(0, 12).map(([t, ok]) => {
+    const weak = ok && t in fob && !fob[t];
+    return `<li class="${!ok ? "n" : weak ? "q" : "y"}">${!ok ? "✗" : weak ? "⚠" : "✓"} ${esc(t)}${t in fob ? `<span class="hint"> · ${fob[t] ? "fails without the change" : "passes without the change: doesn't test it"}</span>` : ""}</li>`;
+  }).join("")}${nt.length > 12 ? `<li class="q">… ${nt.length - 12} more</li>` : ""}</ul>` : "";
+  const cr = b.code_review || {};
+  const codeReview = cr.risk ? `<div class="review">
+      <div class="head">Review agent: risk ${esc(cr.risk)}${cr.blocking ? ` · ${cr.blocking} blocking` : ""}${cr.blocking || cr.risk === "high" ? " · no automatic PR" : ""}</div>
+      ${cr.summary ? `<div>${esc(cr.summary)}</div>` : ""}
+      ${cr.comments && cr.comments.length ? `<ul class="crc">${cr.comments.map(c => `<li><span class="sev s-${esc(c.severity)}">${esc(c.severity)}</span> <code>${esc(c.path)}${c.line ? ":" + esc(c.line) : ""}</code> ${esc(c.body)}</li>`).join("")}</ul>` : ""}
+    </div>` : cr.error ? `<div class="prerr">Review agent didn't finish: ${esc(cr.error)} · no automatic PR</div>` : "";
+  const running = ["fixing", "verifying", "reviewing", "reviewing_code"].includes(b.status);
   const live = (running || b.status === "checking") ? `<div class="live">${b.status === "checking" ? "running the repo's checks on the changed files…" : b.status === "verifying" ? "re-running the test suite with the fix…"
-    : `${b.status === "reviewing" ? "reviewer · " : ""}step ${b.steps} · ${esc(b.last_action || "thinking…")}`}</div>` : "";
+    : `${b.status === "reviewing" ? "reviewer · " : b.status === "reviewing_code" ? "review agent · " : ""}step ${b.steps} · ${esc(b.last_action || "thinking…")}`}</div>` : "";
   const r = b.review || {};
   const review = r.confidence ? `<div class="review">
       <div class="head">Reviewer: ${r.real === false ? "not a real bug" : `${esc(r.confidence)} confidence`}${r.reproduced ? " · reproduced" : " · not reproduced"}</div>
@@ -301,6 +315,7 @@ function bugCard(job, b) {
   if (b.status === "unverified") meta.push(b.source === "feature" ? "adds no tests; review the diff"
     : b.source !== "issue" ? "no test checks this fix; review the diff" : "no failing test reproduces this issue; review the diff");
   if (b.status === "implemented") meta.push("the agent wrote these tests; review them with the diff");
+  if (b.source === "feature" && b.status === "unverified" && tc.ran && !tc.n_fail_on_base) meta.push("its new tests pass even without the change");
   return `<div class="bug" id="bug-${esc(b.id)}">
     <div class="top">
       <div class="title">${esc(b.title)}</div>
@@ -310,7 +325,7 @@ function bugCard(job, b) {
     </div>
     ${live}${tests}${newTests}
     ${b.report ? `<details ${REVIEWABLE.has(b.status) ? "open" : ""}><summary>${job.ticket && job.ticket.key ? "Ticket" : b.source === "feature" ? "Request" : "Bug report"}</summary><div class="summarytext">${esc(b.report)}</div></details>` : ""}
-    ${review}
+    ${review}${codeReview}
     ${b.summary && !running ? `<div class="summarytext">${esc(b.summary)}</div>` : ""}
     ${lint}
     ${b.error ? `<div class="prerr">${esc(b.error)}</div>` : ""}
@@ -324,6 +339,13 @@ function bugCard(job, b) {
     ${b.pr && b.pr.state === "failed" ? `<div class="prerr">PR failed: ${esc(b.pr.error)}</div>` : ""}
     ${openDiffs.has(b.id) && b.patch ? diffHtml(b.patch) : ""}
   </div>`;
+}
+
+function ticketUpdates(job) {
+  const u = (job.ticket.updates || []).slice(-1)[0];
+  if (!u) return "";
+  return u.error ? ` · <span style="color:var(--bad)">couldn't update the ticket: ${esc(u.error)}</span>`
+    : ` · commented with the PR${u.moved_to ? ` and moved it to ${esc(u.moved_to)}` : ""}`;
 }
 
 function conventionsCard(job) {
@@ -358,7 +380,7 @@ function renderJob(job) {
     <div class="jobhead">
       <div><h2>${repoLink}</h2><div class="sub">${base}${esc(job.config.model)} · started ${ago(job.created)}</div>
         ${job.ticket && job.ticket.key ? `<div class="sub">${job.config.kind === "feature" ? "Feature" : "Bug"} from ${job.ticket.url
-          ? `<a href="${esc(job.ticket.url)}" target="_blank" rel="noopener">${esc(job.ticket.key)}</a>` : esc(job.ticket.key)}: ${esc(job.ticket.title)}</div>` : ""}</div>
+          ? `<a href="${esc(job.ticket.url)}" target="_blank" rel="noopener">${esc(job.ticket.key)}</a>` : esc(job.ticket.key)}: ${esc(job.ticket.title)}${ticketUpdates(job)}</div>` : ""}</div>
       <div class="actions">${badge(job.status)}
         ${ACTIVE.has(job.status) ? `<button class="danger" id="cancel">Cancel</button>` : ""}
         <button id="rerun">Run again</button>
@@ -396,6 +418,7 @@ function renderJob(job) {
   $("#rerun").onclick = () => {
     const c = job.config;
     nextPrefill = {repo_url: c.repo_url, kind: c.kind, ticket: c.ticket, analyze: c.analyze, profile: c.profile,
+                   review: c.review, ticket_update: c.ticket_update,
                    description: c.kind === "feature" ? c.feature_description : c.bug_description};
     location.hash = "#/new";   // route() renders the form with nextPrefill
   };

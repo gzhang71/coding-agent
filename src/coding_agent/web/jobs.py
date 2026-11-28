@@ -20,7 +20,14 @@ Features (`kind="feature"`): instead of bugs, the job implements one feature fro
 a description. The agent is asked to add tests for it, and unlike a fix, its patch keeps the test
 files it wrote. Verification runs the full suite against the baseline: the change is "implemented"
 when it breaks nothing and adds tests that pass, "unverified" when it adds no tests, and "failed"
-when one of its own new tests fails. The agent wrote those tests, so they are evidence, not proof.
+when one of its own new tests fails. The agent wrote those tests, so they are evidence, not proof;
+two checks make them stronger evidence:
+  * the new tests run again on the original code with only the test files applied. A test that
+    passes there doesn't test the change; if none of them fails there, the change is "unverified".
+  * a review agent that didn't write the change reads the request and the diff (`review`, on by
+    default; feature_review.py). A blocking comment or a high risk rating means no automatic PR.
+For a ticket job, opening the PR also comments on the ticket with the PR link and the result and
+moves the ticket to its review state (`ticket_update`, on by default; tickets.report).
 
 Conventions (`profile`, on by default): after setup, a profile agent records the repo's own lint /
 format / type checks and written rules (see profile.py; cached per repo until its configs change).
@@ -57,7 +64,7 @@ from .analysis import bug_report, find_bugs, review_bug
 from .profile import (ProfileStore, baseline, build_profile, changed_files, config_fingerprint, conventions_text,
                       gate, install_script, lint_feedback, parse_user_rules)
 from .forge import ForgeError, LocalForge, RepoRef, git, make_forge, parse_repo_url
-from .tickets import Ticket, fetch as fetch_ticket, parse_ref as parse_ticket_ref
+from .tickets import Ticket, TicketError, fetch as fetch_ticket, parse_ref as parse_ticket_ref, report as report_ticket
 
 DEFAULT_TEST_CMD = "python -m pytest -q -p no:cacheprovider"
 MAX_DESCRIPTION = 20_000
@@ -165,6 +172,8 @@ class JobConfig:
     kind: str = "bugs"                   # "bugs" | "feature"
     ticket: str | None = None            # Linear / Jira issue URL or key (tickets.py)
     feature_description: str | None = None   # kind="feature": what to build (or notes on top of the ticket)
+    review: bool = True                  # kind="feature": a review agent checks the change before the PR
+    ticket_update: bool = True           # on PR: comment on the ticket and move it to its review state
 
     @property
     def single_task(self) -> bool:
@@ -226,6 +235,7 @@ class Bug:
     review: dict = field(default_factory=dict)   # reviewer verdict (analysis.review_bug)
     auto_pr: bool = False            # open a PR once fixed without regressions (high confidence / approved)
     lint: dict = field(default_factory=dict)     # gate result: {"passed", "checks": [{"name", "new"}], "retried"}
+    code_review: dict = field(default_factory=dict)  # features: review agent's verdict (feature_review.py)
 
 
 @dataclass
@@ -280,7 +290,7 @@ class JobStore:
                 if job.status not in ("done", "failed", "cancelled"):
                     job.status, job.error = "failed", "server restarted while the job was running"
                 for b in job.bugs:
-                    if b.status in ("queued", "fixing", "checking", "verifying", "approved"):
+                    if b.status in ("queued", "fixing", "checking", "verifying", "approved", "reviewing_code"):
                         b.status = "cancelled"
                     elif b.status == "reviewing":   # unreviewed finding: the user decides
                         b.status = "needs_review"
@@ -358,9 +368,11 @@ class JobRunner:
     def __init__(self, store: JobStore, backend: str = "docker", *, policy_factory: PolicyFactory | None = None,
                  forge_factory: ForgeFactory | None = None, build_image: Callable[..., str] | None = None,
                  max_jobs: int = 2, ticket_fetcher: Callable[[str], Ticket] | None = None,
-                 ticket_parser: Callable[[str], Any] | None = None):
+                 ticket_parser: Callable[[str], Any] | None = None,
+                 ticket_reporter: Callable[[Ticket, str], dict] | None = None):
         self.store, self.backend = store, backend
         self.fetch_ticket = ticket_fetcher or fetch_ticket
+        self.report_ticket = ticket_reporter or report_ticket
         self.parse_ticket = ticket_parser or (parse_ticket_ref if ticket_fetcher is None else (lambda ref: None))
         self.policy_factory = policy_factory or _default_policy_factory
         self.check_credentials = check_model_credentials if policy_factory is None else (lambda model: None)
@@ -739,6 +751,9 @@ class JobRunner:
             return False
         if bug.lint and not bug.lint.get("passed", True):
             return False
+        if bug.source == "feature" and job.config.review and (not bug.code_review or bug.code_review.get("error")
+                                                              or blocks_auto_pr(bug.code_review)):
+            return False   # no automatic PR without a clean review
         if bug.status in ("verified", "implemented") and (job.config.auto_pr or bug.auto_pr):
             return True
         return bug.auto_pr and bug.status == "unverified" and not bug.verification.get("skipped")
@@ -803,14 +818,21 @@ class JobRunner:
                 bug.status = "regressed"
             elif bug.source == "tests":
                 bug.status = "verified" if v["targets_pass"] else "failed"
+            elif bug.source == "feature" and new_tests and not all(new_tests.values()):
+                bug.status = "failed"
             elif bug.source == "feature" and new_tests:
-                bug.status = "implemented" if all(new_tests.values()) else "failed"
+                tc = v.get("tests_check") or {}
+                bug.status = "unverified" if tc.get("ran") and not tc.get("n_fail_on_base") else "implemented"
             else:
                 bug.status = "unverified"
             if bug.source == "feature":
-                n_ok = sum(new_tests.values())
-                self._log(job, f"{bug.status}: {n_ok}/{len(new_tests)} new test(s) pass, "
+                n_ok, tc = sum(new_tests.values()), v.get("tests_check") or {}
+                check = (f"; {tc['n_fail_on_base']}/{len(tc['fail_on_base'])} fail without the change" if tc.get("ran")
+                         else f"; tests check skipped: {tc['skipped']}" if tc.get("skipped") else "")
+                self._log(job, f"{bug.status}: {n_ok}/{len(new_tests)} new test(s) pass{check}, "
                                f"{len(v['new_failures'])} existing test(s) broken", bug)
+                if cfg.review and bug.status in ("implemented", "unverified"):
+                    self._review_change(job, bug)
             else:
                 self._log(job, f"{bug.status}: targets {'pass' if v.get('targets_pass') else 'n/a or failing'}, "
                                f"{len(v['new_failures'])} new failure(s)", bug)
@@ -869,9 +891,65 @@ class JobRunner:
             known = set(job.baseline["passed_ids"]) | before_failed
             new_tests = {t: t in full.passed for t in sorted((full.passed | full.failed) - known)}
             new_failures -= set(new_tests)   # its own failing test is not a regression
+        tests_check = self._tests_check(job, bug, new_tests) if new_tests and all(new_tests.values()) else {}
         return {"targets": targets, "targets_pass": all(targets.values()) if targets else None,
-                "new_failures": sorted(new_failures), "new_tests": new_tests, "passed": len(full.passed),
+                "new_failures": sorted(new_failures), "new_tests": new_tests, "tests_check": tests_check,
+                "passed": len(full.passed),
                 "failed": len(full.failed), "timed_out": full.timed_out}
+
+    def _tests_check(self, job: Job, bug: Bug, new_tests: dict[str, bool]) -> dict:
+        """Run the new tests on the original code plus only the test files of the patch. A test of
+        the change fails there; one that passes doesn't test the change."""
+        _, tests_patch = split_patch(bug.patch)
+        ids = sorted(new_tests)
+        self._log(job, f"running the {len(ids)} new test(s) without the change, to check they test it", bug)
+        run = self._run_tests(job, ids=ids, patch=tests_patch)
+        if run.timed_out or (not run.parsed and run.returncode not in (1, 2)):
+            return {"ran": False, "skipped": "timed out" if run.timed_out else "could not read the test results"}
+        fail = {t: t not in run.passed for t in ids}
+        return {"ran": True, "fail_on_base": fail, "n_fail_on_base": sum(fail.values())}
+
+    def _review_change(self, job: Job, bug: Bug) -> None:
+        from .feature_review import review_change   # review.py imports this module
+        cfg, v, status = job.config, bug.verification, bug.status
+        bug.status = "reviewing_code"
+        self._log(job, "review agent is checking the change", bug)
+        self.store.save(job)
+        nt, tc = v.get("new_tests") or {}, v.get("tests_check") or {}
+        facts = [f"Full suite after the change: {v.get('passed', '?')} passed, {v.get('failed', '?')} failed; "
+                 f"existing tests broken: {len(v.get('new_failures', []))}" if "passed" in v
+                 else f"The test suite could not be run: {v.get('skipped')}"]
+        facts.append(f"New tests: {', '.join(nt)}; all pass" if nt else "The change adds no tests")
+        if tc.get("ran"):
+            passing_anyway = [t for t, f in tc["fail_on_base"].items() if not f]
+            facts.append("New tests that also pass WITHOUT the change (they don't test it): "
+                         + (", ".join(passing_anyway) or "none"))
+        for c in (bug.lint or {}).get("checks", []):
+            facts.append(f"{c['name']}: {c['n_new']} new violation(s)")
+        try:
+            bug.code_review = review_change(lambda: self.policy_factory(cfg.model), lambda: self._env(job),
+                                            bug.report or bug.problem_statement, bug.patch, facts,
+                                            conventions_text(job.profile), on_step=self._step_logger(job, bug, "review step"))
+            r = bug.code_review
+            self._log(job, f"review agent: risk {r['risk']}, {len(r['comments'])} comment(s), {r['blocking']} blocking", bug)
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - a failed review only costs the automatic PR
+            bug.code_review = {"error": f"{type(e).__name__}: {e}"}
+            self._log(job, f"review agent failed ({bug.code_review['error']}); no automatic PR", bug)
+        finally:
+            bug.status = status
+
+    def _update_ticket(self, job: Job, bug: Bug) -> None:
+        try:
+            res = self.report_ticket(as_ticket(job.ticket), ticket_comment(job, bug))
+            self._log(job, f"commented on {job.ticket['key']}" + (f" and moved it to {res['moved_to']}"
+                                                                   if res.get("moved_to") else ""), bug)
+            update = {"pr": bug.pr["url"], **res}
+        except (TicketError, OSError) as e:
+            self._log(job, f"couldn't update {job.ticket['key']}: {e}", bug)
+            update = {"pr": bug.pr["url"], "error": str(e)[:500]}
+        job.ticket.setdefault("updates", []).append({**update, "t": time.time()})
 
     # -- PRs ----------------------------------------------------------------------------------
     def _open_pr(self, job: Job, bug: Bug) -> None:
@@ -900,11 +978,68 @@ class JobRunner:
                     git(repo, "checkout", "--quiet", "--force", base)
             bug.pr = {"state": "open", "url": pr.url, "number": pr.number, "branch": branch}
             self._log(job, f"opened PR {pr.url}", bug)
+            if job.ticket and job.config.ticket_update:
+                self._update_ticket(job, bug)
         except (ForgeError, OSError, subprocess.SubprocessError, KeyError) as e:
             bug.pr = {"state": "failed", "error": str(e)[:600], "branch": branch}
             self._log(job, f"PR failed: {str(e)[:300]}", bug)
         finally:
             self.store.save(job)
+
+
+def blocks_auto_pr(review: dict) -> bool:
+    """The pre-PR review agent's verdict (feature_review.py) rules out an automatic PR."""
+    return bool(review) and (review.get("blocking", 0) > 0 or review.get("risk") == "high")
+
+
+def is_test_path(path: str) -> bool:
+    """Same files RepoEnv.diff leaves out of a bug fix: tests/**, test_*.py, *_test.py."""
+    name = path.rsplit("/", 1)[-1]
+    return path.startswith("tests/") or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def split_patch(patch: str) -> tuple[str, str]:
+    """A git diff -> (source part, test part), split by file."""
+    src, tests = [], []
+    for block in re.split(r"(?m)^(?=diff --git )", patch):
+        if not block.strip():
+            continue
+        m = re.match(r"diff --git a/(\S+) b/(\S+)", block)
+        (tests if m and is_test_path(m.group(2)) else src).append(block)
+    return "".join(src), "".join(tests)
+
+
+def as_ticket(d: dict) -> Ticket:
+    known = {f.name for f in dataclasses.fields(Ticket)}
+    return Ticket(**{k: v for k, v in d.items() if k in known})
+
+
+def ticket_comment(job: Job, bug: Bug) -> str:
+    """The comment posted on the ticket when its PR opens (plain text: Linear and Jira both link URLs)."""
+    v, feature = bug.verification or {}, bug.source == "feature"
+    lines = [f"Coding Agent opened a pull request for this {'feature' if feature else 'bug'}: {bug.pr['url']}", ""]
+    nt, tc = v.get("new_tests") or {}, v.get("tests_check") or {}
+    if feature:
+        result = {"implemented": "implemented", "unverified": "implemented, not verified by a test"}.get(bug.status, bug.status)
+        line = f"Result: {result}."
+        if nt:
+            line += f" {sum(nt.values())} new test(s) pass"
+            if tc.get("ran"):
+                line += f", {tc['n_fail_on_base']} of them fail without the change"
+            line += "."
+    else:
+        line = f"Result: {bug.status}."
+    if v.get("skipped"):
+        line += f" The test suite couldn't run ({v['skipped']}), so it wasn't checked for regressions."
+    elif "passed" in v:
+        line += f" Existing tests broken: {len(v.get('new_failures', []))}."
+    lines.append(line)
+    r = bug.code_review or {}
+    if r.get("risk"):
+        lines.append(f"Review agent: risk {r['risk']}, {r['blocking']} blocking comment(s)."
+                     + (f" {r['summary']}" if r.get("summary") else ""))
+    lines += ["", "A person still needs to review and merge it."]
+    return "\n".join(lines)
 
 
 def _has_identity(repo: Path) -> bool:
@@ -926,7 +1061,7 @@ def _single_task(cfg: JobConfig, ticket: dict) -> Bug:
     """The one task of a feature / described-bug / ticket job, from the ticket and the user's text."""
     notes = cfg.feature_description if cfg.kind == "feature" else cfg.bug_description
     if ticket:
-        t = Ticket(**ticket)
+        t = as_ticket(ticket)
         report = t.text() + (f"\n\nNotes from the user:\n{notes}" if notes else "")
         name = f"{t.key}: {t.title}"
     else:
@@ -987,11 +1122,26 @@ def _pr_body(job: Job, bug: Bug) -> str:
                   + ("It reproduced the bug." if r.get("reproduced") else "It did not reproduce the bug."), ""]
         if r.get("reasoning"):
             lines += [r["reasoning"], ""]
+    cr = bug.code_review or {}
+    if cr.get("risk"):
+        lines += ["## Review agent", "", f"An agent that didn't write the change reviewed it: risk **{cr['risk']}**"
+                  + (f" ({'; '.join(cr['reasons'][:3])})" if cr.get("reasons") else "") + ".", ""]
+        if cr.get("summary"):
+            lines += [cr["summary"], ""]
+        lines += [f"- **{c['severity']}** `{c['path']}{':' + str(c['line']) if c.get('line') else ''}`: {c['body']}"
+                  for c in cr.get("comments", [])[:15]] + ([""] if cr.get("comments") else [])
+    elif cr.get("error"):
+        lines += ["## Review agent", "", f"The review agent didn't finish ({cr['error'][:200]}).", ""]
     lines += ["## Verification", ""]
     new_tests = v.get("new_tests") or {}
     if feature and new_tests:
+        fob = (v.get("tests_check") or {}).get("fail_on_base") or {}
         lines += ["Tests added by this change (written by the agent; review them too):", ""] + [
-            f"- {'✅' if ok else '❌'} `{t}`" for t, ok in list(new_tests.items())[:30]] + [""]
+            f"- {'✅' if ok else '❌'} `{t}`" + ("" if t not in fob else " (fails without the change)" if fob[t]
+                                                else " ⚠️ also passes without the change, so it doesn't test it")
+            for t, ok in list(new_tests.items())[:30]] + [""]
+        if (v.get("tests_check") or {}).get("skipped"):
+            lines += [f"The new tests couldn't be run without the change ({v['tests_check']['skipped']}).", ""]
     elif feature:
         lines += ["This change adds no tests, so the new behavior is **not checked by a test**. "
                   "Please review carefully.", ""]

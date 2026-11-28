@@ -191,9 +191,19 @@ or both. The ticket's title, description and last five comments become the reque
 added as notes). The agent implements it in the sandbox and writes tests, and unlike a bug fix its
 patch keeps those tests. The suite runs again: the change is **implemented** when nothing that
 passed before breaks and its new tests pass, **unverified** when it adds no tests, and **failed**
-when one of its own tests fails. The agent wrote those tests, so review them with the diff. The PR
-title and branch carry the ticket key (`ENG-123: ...`, `repo-fix/ENG-123-...`) so Linear and Jira
-link them. Connect a tracker in `.env`: `LINEAR_API_KEY`, or `JIRA_BASE_URL` + `JIRA_API_TOKEN`
+when one of its own tests fails. The agent wrote those tests, so two checks back them up:
+* each new test runs again on the original code with only the test files applied. A test that
+  passes there doesn't test the change and is flagged; if none of them fails there, the change is
+  "unverified";
+* a **review agent** that didn't write the change reads the request and the diff, with the
+  change applied, and rates the risk. A blocking comment or high risk means no automatic PR (you
+  can still open it), and its verdict goes into the PR description. Turn it off under "Pull
+  requests".
+
+The PR title and branch carry the ticket key (`ENG-123: ...`, `repo-fix/ENG-123-...`) so Linear and
+Jira link them. When the PR opens, the agent comments on the ticket with the PR link and the
+result, and moves the ticket to a state with "review" in its name (Linear: the team's state, e.g.
+"In Review"; Jira: a matching transition). Turn it off with "Update the ticket when the PR opens". Connect a tracker in `.env`: `LINEAR_API_KEY`, or `JIRA_BASE_URL` + `JIRA_API_TOKEN`
 (+ `JIRA_EMAIL` for Jira Cloud); see `.env.example`. A bare key like `ENG-123` works when only one
 tracker is connected. Jira credentials are only sent to `JIRA_BASE_URL`.
 
