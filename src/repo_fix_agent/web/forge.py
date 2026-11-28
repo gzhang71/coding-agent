@@ -102,6 +102,7 @@ class LocalForge:
         self.ref, self.workdir = ref, workdir
 
     def clone(self, dest: Path, branch: str | None = None) -> str:
+        dest = Path(dest).resolve()   # git runs from workdir: a relative dest would nest inside it
         args = ["clone", "--quiet"] + (["--branch", branch] if branch else []) + ["--", self.ref.url, str(dest)]
         git(self.workdir, *args)
         return git(dest, "rev-parse", "--abbrev-ref", "HEAD").strip()
@@ -150,6 +151,7 @@ class GitHubForge(LocalForge):
 
     # -- git ------------------------------------------------------------------------------------
     def clone(self, dest: Path, branch: str | None = None) -> str:
+        dest = Path(dest).resolve()   # git runs from workdir: a relative dest would nest inside it
         args = ["clone", "--quiet"] + (["--branch", branch] if branch else []) + ["--", self.ref.url, str(dest)]
         git(self.workdir, *args, token=self.token, askpass_dir=self.workdir)
         return git(dest, "rev-parse", "--abbrev-ref", "HEAD").strip()

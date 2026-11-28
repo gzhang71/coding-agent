@@ -232,7 +232,7 @@ class Cancelled(Exception):
 # ---- store ------------------------------------------------------------------------------------
 class JobStore:
     def __init__(self, root: Path):
-        self.root = Path(root)
+        self.root = Path(root).resolve()   # absolute: git and docker run with other cwds
         self.root.mkdir(parents=True, exist_ok=True)
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()

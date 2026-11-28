@@ -90,7 +90,7 @@ def config_fingerprint(repo: Path) -> str:
 class ProfileStore:
     """One JSON file per repo slug: the agent's profile plus the user's rules."""
     def __init__(self, root: Path):
-        self.root = Path(root)
+        self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, slug: str) -> Path:

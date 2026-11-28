@@ -602,3 +602,19 @@ def test_http_profile_rules(server):
     code, body, _ = _req(f"{base}/api/profiles/acme/widgets")
     assert code == 200 and json.loads(body)["user_rules"] == ["Use logging", "No prints"]
     assert runner.profiles.get("acme/widgets")["user_rules"] == ["Use logging", "No prints"]
+
+
+def test_relative_jobs_dir(tmp_path, remote, monkeypatch):
+    """`repo-fix serve` defaults to the relative runs/web; git runs from the job dir, so a
+    relative clone target used to land in runs/web/<id>/runs/web/<id>/repo."""
+    monkeypatch.chdir(tmp_path)
+    RecordingForge.opened = []
+    runner = J.JobRunner(J.JobStore(Path("runs/web")), backend="local",
+                         policy_factory=lambda model: FixingPolicy(),
+                         forge_factory=lambda ref, wd: RecordingForge(ref, wd))
+    assert runner.store.root.is_absolute() and runner.profiles.root.is_absolute()
+    job = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
+    _wait(job)
+    assert job.status == "done", job.error
+    assert (tmp_path / "runs/web" / job.id / "repo" / ".git").is_dir()
+    assert not (tmp_path / "runs/web" / job.id / "runs").exists()
