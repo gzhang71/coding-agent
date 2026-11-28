@@ -11,6 +11,7 @@ demos, teacher distillation (off- and on-policy), preference learning, and RL.
 | [docs/BASELINE.md](docs/BASELINE.md) | measured student vs teacher accuracy on the 100 seed demos and failure analysis |
 | [docs/DEMO_DATA_PROPOSALS.md](docs/DEMO_DATA_PROPOSALS.md) | proposals for using the engineer demos, with implementation status |
 | [configs/models.yaml](configs/models.yaml) | student / teacher candidates, student serving + scaffold options |
+| [docs/presentation/index.html](docs/presentation/index.html) | slide deck for presenting the project (open in a browser, ← → to move) |
 
 ## Current status
 

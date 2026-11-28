@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coding-agent</title>
+<style>
+:root {
+  --bg: #e9e9e4; --paper: #fbfbf9; --ink: #1d1d1b; --ink2: #4a4a45; --muted: #7a7a73; --line: #e2e2dc;
+  --fix: #2f5bd3; --fix-t: #eef2fc; --rev: #7a3fb8; --rev-t: #f4eefb; --train: #1f7a4d; --train-t: #ecf6f0;
+  --warn: #8a5a00; --warn-t: #fbf0d9; --bad: #b3261e; --code: #f1f1ec;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
+body { font: 20px/1.45 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink); }
+#stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px; transform-origin: center center; }
+.slide { position: absolute; inset: 0; background: var(--paper); border-radius: 14px; padding: 48px 64px 56px;
+  box-shadow: 0 10px 40px rgba(0,0,0,.12); display: none; flex-direction: column; overflow: hidden; }
+.slide.on { display: flex; animation: in .25s ease-out; }
+@keyframes in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+.kicker { font-size: 15px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+h1 { font-size: 40px; line-height: 1.15; margin: 0 0 18px; letter-spacing: -.01em; }
+h2 { font-size: 34px; line-height: 1.15; margin: 0 0 16px; letter-spacing: -.01em; }
+h3 { font-size: 21px; margin: 0 0 8px; }
+p { margin: 0 0 10px; color: var(--ink2); }
+ul { margin: 0; padding-left: 22px; color: var(--ink2); } li { margin: 3px 0; }
+b, strong { color: var(--ink); }
+code { font-family: var(--mono); font-size: .86em; background: var(--code); padding: 1px 6px; border-radius: 5px; color: var(--ink); }
+.grid { display: grid; gap: 18px; } .g2 { grid-template-columns: 1fr 1fr; } .g3 { grid-template-columns: 1fr 1fr 1fr; } .g4 { grid-template-columns: repeat(4, 1fr); }
+.card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; font-size: 17.5px; }
+.card ul { font-size: 17px; } .card p { font-size: 17px; }
+.card.fix { border-top: 5px solid var(--fix); } .card.rev { border-top: 5px solid var(--rev); } .card.train { border-top: 5px solid var(--train); }
+.card.dark { background: var(--ink); color: #fff; border: 0; } .card.dark p, .card.dark li { color: #d8d8d2; } .card.dark b { color: #fff; }
+.stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.stat .n { font-size: 38px; font-weight: 800; letter-spacing: -.02em; line-height: 1.05; }
+.stat .l { font-size: 15px; color: var(--ink2); margin-top: 4px; line-height: 1.3; }
+.stat.fix .n { color: var(--fix); } .stat.rev .n { color: var(--rev); } .stat.train .n { color: var(--train); }
+.tag { display: inline-block; font-size: 13px; font-weight: 700; padding: 2px 9px; border-radius: 999px; vertical-align: 2px; }
+.t-fix { background: var(--fix-t); color: var(--fix); } .t-rev { background: var(--rev-t); color: var(--rev); } .t-train { background: var(--train-t); color: var(--train); }
+.t-warn { background: var(--warn-t); color: var(--warn); }
+table { border-collapse: collapse; width: 100%; font-size: 16px; }
+th { text-align: left; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 6px 10px; border-bottom: 2px solid var(--line); }
+td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink2); }
+td:first-child { color: var(--ink); font-weight: 600; white-space: nowrap; }
+td code { white-space: nowrap; }
+.note { margin-top: auto; padding-top: 10px; font-size: 14.5px; color: var(--muted); }
+.flow { display: flex; align-items: stretch; gap: 0; margin: 4px 0 14px; }
+.flow .s { flex: 1; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; font-size: 15px; color: var(--ink2); position: relative; }
+.flow .s b { display: block; font-size: 16px; margin-bottom: 2px; }
+.flow .a { width: 22px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-weight: 700; }
+.flow.fix .s { border-top: 4px solid var(--fix); } .flow.rev .s { border-top: 4px solid var(--rev); } .flow.train .s { border-top: 4px solid var(--train); }
+.formula { font-family: var(--mono); font-size: 16px; background: var(--code); border-radius: 8px; padding: 10px 12px; color: var(--ink); line-height: 1.5; }
+.big { font-size: 23px; color: var(--ink2); max-width: 1050px; }
+.hl { background: linear-gradient(transparent 62%, #ffe9a8 62%); padding: 0 2px; }
+img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px; width: auto; height: auto; border-radius: 10px; border: 1px solid var(--line); }
+/* chrome */
+#bar { position: fixed; left: 0; bottom: 0; height: 4px; background: var(--fix); transition: width .25s; z-index: 5; }
+#nav { position: fixed; right: 18px; bottom: 14px; display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--ink2); z-index: 5; }
+#nav button { font: inherit; border: 1px solid #cfcfc8; background: #fff; border-radius: 8px; width: 34px; height: 30px; cursor: pointer; }
+#nav button:hover { border-color: var(--muted); }
+#hint { position: fixed; left: 18px; bottom: 14px; font-size: 13px; color: var(--muted); z-index: 5; }
+@media print {
+  html, body { overflow: visible; background: #fff; }
+  #stage { position: static; transform: none !important; width: auto; height: auto; }
+  .slide { display: flex !important; position: relative; width: 1280px; height: 720px; page-break-after: always; box-shadow: none; animation: none; }
+  #nav, #bar, #hint { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="stage">
+
+<!-- 1. Highlights -->
+<section class="slide" data-title="Highlights">
+  <div class="kicker">coding-agent · github.com/gzhang71/coding-agent</div>
+  <h1>Agents that fix bugs and review PRs on any repo,<br>and the pipeline to make a small model as good as a big one</h1>
+  <div class="grid g4" style="margin-bottom:18px">
+    <div class="stat fix"><div class="n">98%</div><div class="l"><b>Teacher</b> (Claude Opus 5.5) resolves the 100-demo seed set, 5.5 steps, ≈$0.04 each</div></div>
+    <div class="stat fix"><div class="n">87%→91%</div><div class="l"><b>Student</b> (30B MoE, ~3B active): mean pass@1, then best-of-3 with the execution reranker</div></div>
+    <div class="stat fix"><div class="n">6 / 6</div><div class="l">planted bugs found and fixed on a fresh demo repo, one PR each (2 failing tests + 4 found by analysis)</div></div>
+    <div class="stat rev"><div class="n">5/5 · 0</div><div class="l"><b>Review agent</b>: bugs caught, false approvals on 10 seeded PRs, $0.91 total</div></div>
+  </div>
+  <div class="grid g3">
+    <div class="card fix"><h3>Verify, don't trust</h3><ul><li>Fixes graded by <b>hidden tests</b> the agent never sees</li><li>Review bug claims must be <b>reproduced</b> before posting</li><li>Lint gate: a fix may not <b>add</b> violations</li></ul></div>
+    <div class="card rev"><h3>Plugs onto any repo</h3><ul><li>Paste a repo or PR URL; a sandbox image is built once</li><li>Learns each repo's <b>conventions</b> (lint, format, rules)</li><li>Reviews in <b>your voice</b>; auto-post is earned, not assumed</li></ul></div>
+    <div class="card train"><h3>Measurable and cheap to iterate</h3><ul><li>Every call through an <b>LLM cache</b>: reruns are free and paired</li><li>Run database + dashboard for every eval</li><li>Distillation, SFT/DPO on LoRA, RL, all one command each</li></ul></div>
+  </div>
+  <div class="note">Seed set and review benchmark are close to their ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. 493 tests.</div>
+</section>
+
+<!-- 2. APIs -->
+<section class="slide" data-title="APIs">
+  <div class="kicker">What you can call</div>
+  <h2>One local server (<code>repo-fix serve</code>), two apps, plus a CLI</h2>
+  <div class="grid g2" style="grid-template-columns: 1.15fr 1fr">
+    <div class="card fix">
+      <h3><span class="tag t-fix">Fix bugs</span> &nbsp;<code>/</code></h3>
+      <table>
+        <tr><td><code>POST /api/jobs</code></td><td>repo URL or path, optional bug description, model, sources, auto-PR</td></tr>
+        <tr><td><code>GET /api/jobs/&lt;id&gt;</code></td><td>state, bugs, fixes, conventions, live events</td></tr>
+        <tr><td><code>…/bugs/&lt;b&gt;/pr</code></td><td>open the PR for one fix (or <code>/prs</code> for all verified)</td></tr>
+        <tr><td><code>…/bugs/&lt;b&gt;/approve</code></td><td>fix a low-confidence finding; <code>/dismiss</code> drops it</td></tr>
+        <tr><td><code>…/patch · /cancel · /delete</code></td><td>download a fix, stop or remove a run</td></tr>
+        <tr><td><code>/api/profiles/&lt;repo&gt;</code></td><td>the repo's conventions profile; <code>/rules</code> sets yours</td></tr>
+      </table>
+    </div>
+    <div class="card rev">
+      <h3><span class="tag t-rev">Review PRs</span> &nbsp;<code>/reviews</code></h3>
+      <table>
+        <tr><td><code>POST /api/reviews</code></td><td>PR URL, model, auto or draft, passes, verify</td></tr>
+        <tr><td><code>…/&lt;id&gt;/edit · /post</code></td><td>edit the draft, then post it</td></tr>
+        <tr><td><code>…/rereview · /outcome</code></td><td>review new commits; read what happened</td></tr>
+        <tr><td><code>…/report.md</code></td><td>the full record of a review</td></tr>
+        <tr><td><code>/api/voice[/refresh]</code></td><td>your voice: samples, notes</td></tr>
+        <tr><td><code>/api/reviews/repos · /watch</code></td><td>trust + settings; the watcher</td></tr>
+      </table>
+    </div>
+  </div>
+  <div class="card train" style="margin-top:16px">
+    <h3><span class="tag t-train">CLI</span></h3>
+    <p style="margin:0"><code>fix</code> · <code>eval</code> (samples, best-of-n) · <code>db</code> / <code>dashboard</code> · <code>split</code> · <code>audit</code> · <code>distill</code> · <code>onpolicy-distill</code> · <code>sft-mix</code> · <code>prefs</code> · <code>rl-rollouts</code> · <code>student-train</code> (whole round, cost per stage, paid stages need <code>--yes</code>) · <code>review-bench</code> · <code>llm-cache</code></p>
+  </div>
+  <div class="note">Localhost only, same-origin checks on every POST: anyone who can reach it can push with your GitHub credentials.</div>
+</section>
+
+<!-- 3. Workflow -->
+<section class="slide" data-title="Workflow" style="padding:30px 40px 44px">
+  <div class="kicker">Workflow</div>
+  <img class="diagram" src="workflow.jpg" alt="Workflow: fix loop, review loop, evaluate and train loop, over a shared agent runtime, Docker sandbox and LLM-cached models">
+</section>
+
+<!-- 4. Sandbox -->
+<section class="slide" data-title="Sandbox">
+  <div class="kicker">Sandbox</div>
+  <h2>Untrusted repo code runs in a locked-down container, never on the host</h2>
+  <div class="flow fix">
+    <div class="s"><b>Private copy</b>repo copied, re-initialised with one <code>baseline</code> commit</div><div class="a">→</div>
+    <div class="s"><b>Env image, once</b>deps installed <i>with</i> network, then <code>docker commit</code></div><div class="a">→</div>
+    <div class="s"><b>Cached</b>keyed by dependency files + setup cmd; tools layered on top</div><div class="a">→</div>
+    <div class="s"><b>Episodes offline</b>every agent step and test run with <code>--network none</code></div><div class="a">→</div>
+    <div class="s"><b>Grade fresh</b>new sandbox, patch applied, hidden tests applied last</div>
+  </div>
+  <div class="grid g3">
+    <div class="card dark"><h3>Limits</h3><ul><li><code>--network none</code></li><li>4 GB memory · 256 processes · 2 CPUs · CPU-time ulimit</li><li><code>no-new-privileges</code>, runs as the host uid</li><li>timeouts enforced host-side; output capped</li></ul></div>
+    <div class="card"><h3>What the agent can't touch</h3><ul><li>the real checkout (only <code>--apply</code> writes it)</li><li>future commits of the repo</li><li>the hidden tests (added after it submits)</li><li>edits under <code>tests/</code> and <code>scratch_*</code> files never ship in a patch</li></ul></div>
+    <div class="card"><h3>Reproducible runs</h3><ul><li>tool output normalised: dates, durations, addresses masked</li><li>same request → cache replay, so runs stay paired until a change matters</li><li>local backend for development only (not a security boundary)</li></ul></div>
+  </div>
+  <div class="note">Image: <code>python:3.12-slim</code> + git + pytest (<code>docker/sandbox.Dockerfile</code>). Repeat runs on an unchanged repo reuse the cached image and skip the slowest step.</div>
+</section>
+
+<!-- 5. Fix agent -->
+<section class="slide" data-title="Fix agent">
+  <div class="kicker"><span class="tag t-fix">Agent 1</span> Fix agent</div>
+  <h2>Issue in, verified patch and PR out</h2>
+  <div class="grid g2" style="grid-template-columns: 1fr 1fr">
+    <div>
+      <div class="card" style="margin-bottom:14px"><h3>Loop and tools</h3>
+        <p>One action space for teacher, student and engineer demos, so all three mix as training data:</p>
+        <p><code>bash</code> <code>view_file</code> <code>str_replace</code> <code>create_file</code> <code>search</code> <code>find_files</code> <code>insert</code> <code>undo_edit</code> <code>run_tests</code> <code>submit</code></p>
+        <p style="margin:0">Bad calls become <code>Error:</code> observations; an episode never crashes.</p></div>
+      <div class="card"><h3>Student scaffold (no training)</h3><ul>
+        <li><b>reasoning replay</b>: keeps its plan across turns</li>
+        <li><b>spec check</b>: list the implied edge cases, test them in <code>scratch_*.py</code></li>
+        <li><b>repro-only submit gate</b>: one nudge if it submits without running a repro</li>
+        <li><b>50-step budget</b>; best-of-n picks with the execution reranker</li></ul></div>
+    </div>
+    <div>
+      <div class="card fix" style="margin-bottom:14px"><h3>On a real repo</h3><ul>
+        <li><b>Bug sources</b>: failing tests (verifiable) · GitHub issues · analysis agent · your description</li>
+        <li><b>Each fix from the base commit</b>, in parallel, so every PR applies alone</li>
+        <li><b>Verified</b> = target tests pass and nothing that passed breaks; otherwise <i>regressed</i> / <i>unverified</i></li>
+        <li><b>Check gate</b>: repo's lint/format, one cleanup try</li></ul></div>
+      <table>
+        <tr><th>Student scaffold</th><th>Resolved</th></tr>
+        <tr><td>v1 baseline</td><td>85 / 100</td></tr>
+        <tr><td>v3 repro-only submit gate</td><td>88 / 100 (partial fixes 10 → 3)</td></tr>
+        <tr><td>3 samples, 50 steps</td><td>86.7% pass@1 · 96% pass@3</td></tr>
+        <tr><td>best-of-3 + reranker</td><td><b>91%</b> (oracle 98%)</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- 6. Analysis agents -->
+<section class="slide" data-title="Bug-finding agents">
+  <div class="kicker"><span class="tag t-fix">Agent 2</span> Bug-finding: analyst + reviewer</div>
+  <h2>Finds the bugs your tests miss, and only acts on the ones it can stand behind</h2>
+  <div class="flow fix">
+    <div class="s"><b>Analyst agent</b>reads the code, confirms suspects with scratch scripts, writes bug reports</div><div class="a">→</div>
+    <div class="s"><b>Reviewer agent</b>skeptical second agent; tries to reproduce each report; rates high / low</div><div class="a">→</div>
+    <div class="s"><b>High confidence</b>fixed + PR automatically, if the fix breaks nothing</div><div class="a">→</div>
+    <div class="s"><b>Low / rejected</b>wait for you: <i>Approve &amp; fix</i> or <i>Dismiss</i></div>
+  </div>
+  <div class="grid g3">
+    <div class="card"><h3>Analyst prompt</h3><ul><li>real bugs only: wrong results, crashes, broken contracts</li><li>not style, missing features or "could be a problem"</li><li>already-failing tests excluded</li><li>reports via <code>scratch_findings.json</code>, so every policy works unchanged</li></ul></div>
+    <div class="card"><h3>Reviewer verdict</h3><ul><li><code>real</code>, <code>reproduced</code>, <code>confidence</code>, reasoning, repro output</li><li>"high" only if reproduced or unambiguous in the code</li><li>malformed or missing verdict → low confidence</li></ul></div>
+    <div class="card fix"><h3>On the demo repo</h3><ul><li>4 hidden bugs planted where no test looks: shared mutable default, page offset, empty-list crash, coupon expiry</li><li><b>All 4 found</b>, fixed and opened as PRs, next to the 2 failing-test fixes</li></ul></div>
+  </div>
+  <div class="note">Your own description skips discovery entirely: the job fixes just that bug, with the suite still run first as a regression baseline.</div>
+</section>
+
+<!-- 7. Review agent -->
+<section class="slide" data-title="Review agent">
+  <div class="kicker"><span class="tag t-rev">Agent 3</span> PR review agent</div>
+  <h2>Reviews like a careful teammate, in your voice, and approves only what's provably safe</h2>
+  <div class="grid g2" style="grid-template-columns: 1.05fr 1fr">
+    <div>
+      <div class="card rev" style="margin-bottom:12px"><h3>Evidence before opinions</h3><ul>
+        <li>CI (failures also on the base aren't blamed), tests <b>base vs PR</b>, coverage of added lines, lint gate</li>
+        <li>context: discussion, linked issues, file history; re-reviews focus on the new diff</li>
+        <li>every <b>bug claim reproduced</b> by a verifier agent, or softened to a question</li>
+        <li>optional correctness / tests / security passes, merged and de-duplicated</li></ul></div>
+      <div class="card"><h3>Sounds like you</h3><ul>
+        <li>your past PR comments as examples + editable style notes</li>
+        <li>AI tells flagged deterministically (em dashes, praise padding, "It's worth noting"…) and rewritten</li>
+        <li>your draft edits become new samples; dropped comments become "don't flag this"</li></ul></div>
+    </div>
+    <div>
+      <div class="card" style="margin-bottom:12px"><h3>Approve only if all pass</h3>
+        <p style="font-size:15.5px;margin:0">open, not draft, not yours · small (≤200 lines, ≤10 files) · no sensitive files · CI green · no new test failures · tests run the changed code · no new lint · no blocking comment · reviewer says low risk · daily cap not hit. <b>Otherwise it comments; it never requests changes.</b></p></div>
+      <div class="card rev"><h3>Earned autonomy</h3><p style="margin:0">Auto-post switches on per repo only after <b>3 drafts in a row</b> you posted unchanged. Every review keeps a record: intent, checks, rule table, decision, cost, exact text posted.</p></div>
+      <table style="margin-top:10px"><tr><th>Seeded PR benchmark (Opus)</th><th></th></tr>
+        <tr><td>Bug recall</td><td>5 / 5, all claims verified</td></tr>
+        <tr><td>False approvals</td><td><b>0 / 5</b> · clean approved 5 / 5</td></tr></table>
+    </div>
+  </div>
+</section>
+
+<!-- 8. Evaluation -->
+<section class="slide" data-title="Evaluation">
+  <div class="kicker">Evaluation</div>
+  <h2>Every number comes from execution, with the noise measured</h2>
+  <div class="grid g3">
+    <div class="card fix"><h3>Grader</h3><ul><li>fresh sandbox, candidate patch, then the hidden <code>test_patch</code></li><li><b>resolved</b> = every FAIL_TO_PASS passes and every PASS_TO_PASS still passes</li><li>the same function scores evals, rejection sampling and the RL reward</li></ul></div>
+    <div class="card"><h3>Noise-aware</h3><ul><li>one sample moves ±3 points on its own: ~1 in 5 instances flips between samples</li><li>decisions use <code>--samples 3</code>+ and paired bootstrap CIs</li><li>e.g. 40 vs 50 steps: −0.5 pts, 95% CI [−4.3, +3.3]: no effect</li></ul></div>
+    <div class="card"><h3>Recorded</h3><ul><li>run database: settings, prompt hash, dataset hash, commit, every episode, cost</li><li>dashboard: accuracy over runs, by difficulty, failure reasons, flipped instances</li><li><code>db compare</code> shows exactly which instances changed</li></ul></div>
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <table><tr><th>Seed set (100)</th><th>Teacher</th><th>Student</th></tr>
+      <tr><td>Resolved</td><td>98%</td><td>85–88% single sample</td></tr>
+      <tr><td>Mean steps</td><td>5.5</td><td>16.6–24</td></tr>
+      <tr><td>Main failure</td><td>-</td><td>partial fixes, then broken passing tests</td></tr></table>
+    <table><tr><th>Review benchmark</th><th>Measures</th></tr>
+      <tr><td>recall</td><td>non-nit comment on the planted bug</td></tr>
+      <tr><td>false approve</td><td>approved a buggy PR (must stay 0)</td></tr>
+      <tr><td>clean noise, voice, cost</td><td>comments per clean PR, AI tells left, $</td></tr></table>
+  </div>
+  <div class="note">Caveat: both sets are near their ceiling (precise issues, docstrings that state the contract). Harder, less-specified instances are the next priority.</div>
+</section>
+
+<!-- 9. Training I -->
+<section class="slide" data-title="Training: data + distillation">
+  <div class="kicker"><span class="tag t-train">Training 1/3</span> Data and distillation</div>
+  <h2>Spend teacher effort where the student fails</h2>
+  <div class="grid g2" style="grid-template-columns: 1fr 1.1fr">
+    <div>
+      <table><tr><th>Bucket</th><th>Student pass rate p</th><th>Used for</th></tr>
+        <tr><td>gap</td><td>never</td><td>teacher distillation, on-policy relabel</td></tr>
+        <tr><td>learning</td><td>sometimes</td><td>RL groups, DPO pairs</td></tr>
+        <tr><td>mastered</td><td>always</td><td>replay at weight 0.2</td></tr>
+        <tr><td>unsolved</td><td>never, teacher too</td><td>skipped</td></tr></table>
+      <div class="card" style="margin-top:14px"><h3>Sources</h3><ul>
+        <li><b>distill</b>: rejection-sampled teacher runs recorded under the <i>student's</i> prompt, only where p ≤ 0.75</li>
+        <li><b>on-policy (DAgger)</b>: teacher relabels the states the student actually reached, plus step-level DPO pairs</li>
+        <li><b>augment</b>: synthetic bug injection, edge-case instances tagged</li>
+        <li><b>10k engineer demos</b>: audited (flaky, dupes, leakage, secrets), repo-disjoint split</li></ul></div>
+    </div>
+    <div>
+      <h3>Distillation mode follows what the teacher exposes</h3>
+      <table><tr><th>Mode</th><th>Teacher gives</th><th>Training</th></tr>
+        <tr><td>action</td><td>text + tool calls</td><td>SFT on its action at the student's states; DPO where they disagree</td></tr>
+        <tr><td>reasoning</td><td>reasoning text</td><td>+ reasoning as a target (summarised ×0.5, raw ×1.0)</td></tr>
+        <tr><td>topk</td><td>per-token log-probs</td><td><code>tokenkl</code>: reverse KL + top-k forward KL (same tokenizer)</td></tr>
+        <tr><td>logits</td><td>full logits</td><td><code>gkd</code>: full-distribution KL, β picks reverse / forward / JSD</td></tr></table>
+      <p style="margin-top:10px">Claude returns summarised thinking and no log-probs, so today's mode is <span class="hl"><b>reasoning</b></span>; a same-family teacher unlocks token-level modes.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 10. Training II -->
+<section class="slide" data-title="Training: SFT + LoRA + DPO">
+  <div class="kicker"><span class="tag t-train">Training 2/3</span> SFT and DPO on LoRA</div>
+  <h2>Fine-tune adapters, never the base weights</h2>
+  <div class="grid g3">
+    <div class="card train"><h3>LoRA (<code>train_lora.py</code>)</h3><ul>
+      <li>PEFT, <b>r = 64, α = 128</b>, all linear layers, no dropout</li>
+      <li>lr 1e-4, grad-accum 16, up to 32k tokens</li>
+      <li>objectives: <code>sft</code> · <code>dpo</code> · <code>pg</code> · <code>tokenkl</code> · <code>gkd</code></li>
+      <li>trains outside the repo (GPU box); deploys to Fireworks on-demand</li></ul></div>
+    <div class="card"><h3>SFT mix</h3><ul>
+      <li>engineer + teacher + on-policy + the student's own successes</li>
+      <li>weight <code>max(0.2, 1 − p)</code>, edge-case instances ×2</li>
+      <li>summed weight capped at 3 per instance</li>
+      <li>rendered with the <b>same scaffold options</b> as inference</li></ul></div>
+    <div class="card"><h3>DPO</h3><ul>
+      <li>pairs: teacher vs student where they diverge, at states the student reached</li>
+      <li><code>--dpo-beta 0.1</code>, on top of the SFT adapter</li>
+      <li>targets the two big failure modes: partial fixes and regressions</li></ul></div>
+  </div>
+  <h3 style="margin-top:20px">Five defences against forgetting</h3>
+  <div class="flow train">
+    <div class="s"><b>LoRA only</b>base weights frozen</div><div class="a">+</div>
+    <div class="s"><b>Retention KL</b>vs base on own successes + 32 general prompts (β 0.1)</div><div class="a">+</div>
+    <div class="s"><b>Replay</b>previous round's data</div><div class="a">+</div>
+    <div class="s"><b>Forgetting gate</b>solved stays solved, accuracy and tool errors hold</div><div class="a">+</div>
+    <div class="s"><b>Interpolate</b>adapter toward base if the gate fails</div>
+  </div>
+</section>
+
+<!-- 11. Training III -->
+<section class="slide" data-title="Training: RL">
+  <div class="kicker"><span class="tag t-train">Training 3/3</span> Reinforcement learning</div>
+  <h2>RL where the student is inconsistent: learning signal lives there</h2>
+  <div class="grid g2" style="grid-template-columns: 1.1fr 1fr">
+    <div>
+      <h3>Shaped reward (scored only by hidden tests)</h3>
+      <div class="formula">r = 1                     if resolved<br>&nbsp;&nbsp;= 0.5 × share of target tests passed   otherwise<br>&nbsp;&nbsp;− 0.5 × share of previously-passing tests broken<br>&nbsp;&nbsp;+ 0.1 if its repro script fails on base, passes on patch</div>
+      <div class="card" style="margin-top:14px"><h3>Rollouts</h3><ul>
+        <li><b>curriculum</b> from post-SFT pass rates: groups with both wins and losses</li>
+        <li><b>dynamic sampling</b>: a group whose rewards all tie gives no gradient, so it's dropped and another drawn</li>
+        <li>same environment, tools and scaffold as inference and eval</li>
+        <li>edits under <code>tests/</code> never reach the grader; hidden tests are applied last</li></ul></div>
+    </div>
+    <div>
+      <div class="card train"><h3>Update: clipped policy gradient</h3><ul>
+        <li>asymmetric ratio clip: <code>clip-low 0.2</code>, <code>clip-high 0.28</code>, so rare good tokens can grow</li>
+        <li><b>token-level loss</b>: long episodes aren't diluted</li>
+        <li>advantage clip 5, KL to reference β 0.05, two passes per batch</li>
+        <li>retention anchor on every step, as in SFT</li></ul></div>
+      <div class="card" style="margin-top:14px"><h3>Why this target</h3><p style="margin:0">pass@3 is 96% vs 87% pass@1: the student <i>can</i> solve most instances, just not reliably. RL on exactly those instances turns occasional wins into consistent ones; best-of-3 shows up to 9 points are on the table.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 12. Repo-specific requirements -->
+<section class="slide" data-title="Repo-specific requirements">
+  <div class="kicker">Repo-specific requirements</div>
+  <h2>Every repo has its own lint, format and conventions. Learn them once, enforce them always</h2>
+  <div class="flow fix">
+    <div class="s"><b>Profile agent</b>reads pyproject, pre-commit, CI workflows, CONTRIBUTING, git log</div><div class="a">→</div>
+    <div class="s"><b>Checks as commands</b><code>ruff check {files}</code>, tools pinned to the repo's versions</div><div class="a">→</div>
+    <div class="s"><b>Install + baseline</b>tools layered into the image; existing violations recorded</div><div class="a">→</div>
+    <div class="s"><b>In every prompt</b>your rules first, then the repo's rules and check commands</div><div class="a">→</div>
+    <div class="s"><b>Gate</b>changed files, before vs after; one cleanup try; else no auto-PR</div>
+  </div>
+  <div class="grid g3">
+    <div class="card"><h3>Judged on what it adds</h3><ul><li>violations compared <b>without line numbers</b>, so edits that shift lines don't blame old problems</li><li>if a duplicate message grew, all its lines are shown rather than guessing</li><li>commands that don't run are dropped, with the reason</li></ul></div>
+    <div class="card"><h3>Memory per repo</h3><ul><li>cached until a config file changes (fingerprint)</li><li><b>your rules</b> saved per repo and take precedence</li><li>shared by fix runs and PR reviews</li></ul></div>
+    <div class="card fix"><h3>Measured</h3><ul><li>real Docker + ruff: old F401 not blamed after a line shift; new F401, F841 and a format break caught; missing tool dropped</li><li>demo repo, first real run: <b>ruff (2 existing), ruff-format (clean), 10 rules</b> from CONTRIBUTING</li></ul></div>
+  </div>
+</section>
+
+<!-- 13. Status -->
+<section class="slide" data-title="Status and next">
+  <div class="kicker">Status</div>
+  <h2>What's measured, what's built, what's next</h2>
+  <div class="grid g3">
+    <div class="card fix"><h3>Measured</h3><ul><li>teacher 98%, student 85–88% (≈87% pass@1), best-of-3 91%</li><li>scaffold changes as paired runs (repro gate: partial fixes 10 → 3)</li><li>fix agent on a fresh repo: 6/6 bugs, 6 PRs</li><li>review agent: 5/5 recall, 0 false approvals, $0.09 per PR</li></ul></div>
+    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>review learning loop, earned autonomy, watcher</li><li>493 tests, scripted agents, fake GitHub</li></ul></div>
+    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets</b>: vague issues, multi-file bugs, contracts not in docstrings</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>non-Python repos (Node tooling in the sandbox)</li></ul></div>
+  </div>
+  <div class="card dark" style="margin-top:22px"><p class="big" style="color:#fff;margin:0">The bet: execution feedback (hidden tests, reproductions, lint gates) makes every agent decision checkable, and a cheap student trained on exactly where it fails can close most of the gap to the teacher.</p></div>
+</section>
+
+</div>
+<div id="bar"></div>
+<div id="hint">← → to move · F for full screen</div>
+<div id="nav"><button id="prev" aria-label="Previous slide">‹</button><span id="count"></span><button id="next" aria-label="Next slide">›</button></div>
+<script>
+const slides = [...document.querySelectorAll(".slide")];
+let i = Math.min(Math.max((parseInt(location.hash.slice(1)) || 1) - 1, 0), slides.length - 1);
+function fit() {
+  const s = Math.min(innerWidth / 1340, innerHeight / 770);
+  document.getElementById("stage").style.transform = `translate(-50%, -50%) scale(${s})`;
+}
+function show(n) {
+  i = Math.min(Math.max(n, 0), slides.length - 1);
+  slides.forEach((el, k) => el.classList.toggle("on", k === i));
+  document.getElementById("count").textContent = `${i + 1} / ${slides.length}`;
+  document.getElementById("bar").style.width = `${(i + 1) / slides.length * 100}%`;
+  document.title = `${slides[i].dataset.title} · coding-agent`;
+  history.replaceState(null, "", `#${i + 1}`);
+}
+addEventListener("keydown", e => {
+  if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); show(i + 1); }
+  else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); show(i - 1); }
+  else if (e.key === "Home") show(0);
+  else if (e.key === "End") show(slides.length - 1);
+  else if (e.key === "f" || e.key === "F") (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+});
+document.getElementById("prev").onclick = () => show(i - 1);
+document.getElementById("next").onclick = () => show(i + 1);
+let x0 = null;
+addEventListener("touchstart", e => { x0 = e.touches[0].clientX; }, {passive: true});
+addEventListener("touchend", e => { if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 50) show(i + (dx < 0 ? 1 : -1)); x0 = null; });
+addEventListener("hashchange", () => show((parseInt(location.hash.slice(1)) || 1) - 1));
+addEventListener("resize", fit);
+fit(); show(i);
+</script>
+</body>
+</html>
