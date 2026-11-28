@@ -314,7 +314,7 @@ img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px
   <h2>RL where the student is inconsistent: learning signal lives there</h2>
   <div class="grid g2" style="grid-template-columns: 1.1fr 1fr">
     <div>
-      <h3>Shaped reward (scored only by hidden tests)</h3>
+      <h3>Shaped reward: hidden tests plus behavior penalties</h3>
       <div class="formula">r = 1                     if resolved<br>&nbsp;&nbsp;= 0.5 × share of target tests passed   otherwise<br>&nbsp;&nbsp;− 0.5 × share of previously-passing tests broken<br>&nbsp;&nbsp;+ 0.1 if its repro script fails on base, passes on patch<br>&nbsp;&nbsp;− 0.002 × steps &nbsp;− 0.05 × tool-call errors<br>&nbsp;&nbsp;− 1.0 if the patch touches test infra (conftest, CI, ...)</div>
       <div class="card" style="margin-top:14px"><h3>Rollouts</h3><ul>
         <li><b>curriculum</b> from post-SFT pass rates: groups with both wins and losses</li>
