@@ -38,6 +38,18 @@ const api = async (path, opts = {}) => {
 };
 function setOffline(on) { const el = document.getElementById("offline"); if (el) el.hidden = !on; }
 const ACTIVE = new Set(["queued", "ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
+function triageNote(b) {
+  const t = b.triage || {};
+  if (b.status === "needs_info" && (t.questions || []).length) {
+    return `<div class="review"><div class="head">The ticket leaves questions open${t.asked ? " · posted on the ticket" : " · couldn't post them; ask them yourself"}</div>
+      <ol>${t.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ol>
+      <div class="hint">Answer on the ticket, then start the run again: the answers become part of the request.</div></div>`;
+  }
+  if ((t.assumptions || []).length) {
+    return `<details><summary>Defaults the agent picked for open points (${t.assumptions.length})</summary><ul>${t.assumptions.map(a => `<li>${esc(a)}</li>`).join("")}</ul></details>`;
+  }
+  return "";
+}
 function revisionNote(rev) {
   if (!rev || !rev.first_review) return "";
   const fr = rev.first_review;
@@ -53,7 +65,8 @@ const LABEL = {queued: "queued", cloning: "cloning", setup: "installing deps", d
   unverified: "unverified", regressed: "regressed", no_fix: "no fix", open: "PR open", opening: "opening PR",
   analyzing: "analyzing", reviewing: "reviewing", needs_review: "needs your review", rejected: "reviewer: not a bug",
   approved: "approved", dismissed: "dismissed", profiling: "learning conventions", checking: "running checks",
-  ticket: "reading ticket", implemented: "implemented", reviewing_code: "review agent"};
+  ticket: "reading ticket", implemented: "implemented", reviewing_code: "review agent",
+  needs_info: "asked questions on the ticket", triage: "checking the ticket"};
 const isSingle = c => c.kind === "feature" || !!c.bug_description || !!c.ticket;
 const badge = s => `<span class="badge b-${esc(s)}">${esc(LABEL[s] || s)}</span>`;
 const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
@@ -114,6 +127,7 @@ function renderNew(prefill = {}) {
         <label><input type="radio" name="prmode" value="auto"> <span id="pr_auto_label"></span></label>
         <label class="feature-only"><input type="checkbox" id="review" ${prefill.review === false ? "" : "checked"}> Review agent checks the change before the PR <span class="hint">(an agent that didn't write it reads the request and the diff; a blocking comment or high risk means no automatic PR)</span></label>
         <label class="feature-only"><input type="checkbox" id="review_fix" ${prefill.review_fix === false ? "" : "checked"}> If the review blocks it, let the coding agent address the findings once <span class="hint">(re-tested and reviewed again; a revision that breaks tests is thrown away)</span></label>
+        <label class="ticket-only feature-only"><input type="checkbox" id="triage" ${prefill.triage === false ? "" : "checked"}> Ask on the ticket first if it's too vague to build <span class="hint">(an agent checks the ticket against the code; open questions are posted as a comment instead of guessing)</span></label>
         <label class="ticket-only"><input type="checkbox" id="ticket_update" ${prefill.ticket_update === false ? "" : "checked"}> Update the ticket when the PR opens <span class="hint">(comment with the PR link and the result, and move it to its review state)</span></label>
       </div>
       <details>
@@ -178,7 +192,7 @@ function renderNew(prefill = {}) {
     $("#pr_auto_label").innerHTML = feature ? `Open the PR automatically once it's implemented <span class="hint">(its new tests pass and nothing else breaks)</span>`
       : `Open PRs automatically for verified fixes <span class="hint">(high-confidence analysis findings always get one)</span>`;
     document.querySelectorAll(".feature-only").forEach(el => el.hidden = !feature);
-    document.querySelectorAll(".ticket-only").forEach(el => el.hidden = !ticket);
+    document.querySelectorAll(".ticket-only").forEach(el => el.hidden = !ticket || (el.classList.contains("feature-only") && !feature));
     const steps = $("#max_steps");
     if (feature && steps.value === "40") steps.value = "60";
     if (!feature && steps.value === "60") steps.value = "40";
@@ -198,7 +212,7 @@ function renderNew(prefill = {}) {
     if (kind === "bugs" && !description && !ticket && !sources.length && !analyze) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
     const body = {repo_url: $("#repo_url").value.trim(), kind, ticket,
       bug_description: kind === "bugs" ? description : null, feature_description: kind === "feature" ? description : null,
-      review: $("#review").checked, review_fix: $("#review_fix").checked, ticket_update: $("#ticket_update").checked,
+      review: $("#review").checked, review_fix: $("#review_fix").checked, triage: $("#triage").checked, ticket_update: $("#ticket_update").checked,
       analyze, model: $("#model").value, branch: $("#branch").value.trim() || null,
       max_bugs: +$("#max_bugs").value, sources, auto_pr: document.querySelector("input[name=prmode]:checked").value === "auto",
       test_cmd: $("#test_cmd").value.trim(), setup_cmd: $("#setup_cmd").value.trim() || null,
@@ -336,7 +350,8 @@ function bugCard(job, b) {
       ${badge(b.status)}
     </div>
     ${live}${tests}${newTests}
-    ${b.report ? `<details ${REVIEWABLE.has(b.status) ? "open" : ""}><summary>${job.ticket && job.ticket.key ? "Ticket" : b.source === "feature" ? "Request" : "Bug report"}</summary><div class="summarytext">${esc(b.report)}</div></details>` : ""}
+    ${b.report ? `<details ${REVIEWABLE.has(b.status) ? "open" : ""}><summary>${job.ticket && job.ticket.key ? "Ticket" : b.source === "feature" ? "Request" : "Bug report"}</summary><div class="summarytext">${esc(b.report_display || b.report)}</div></details>` : ""}
+    ${triageNote(b)}
     ${review}${codeReview}
     ${b.summary && !running ? `<div class="summarytext">${esc(b.summary)}</div>` : ""}
     ${lint}
@@ -430,7 +445,7 @@ function renderJob(job) {
   $("#rerun").onclick = () => {
     const c = job.config;
     nextPrefill = {repo_url: c.repo_url, kind: c.kind, ticket: c.ticket, analyze: c.analyze, profile: c.profile,
-                   review: c.review, review_fix: c.review_fix, ticket_update: c.ticket_update,
+                   review: c.review, review_fix: c.review_fix, triage: c.triage, ticket_update: c.ticket_update,
                    description: c.kind === "feature" ? c.feature_description : c.bug_description};
     location.hash = "#/new";   // route() renders the form with nextPrefill
   };

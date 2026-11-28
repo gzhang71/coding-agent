@@ -178,6 +178,7 @@ class JobConfig:
     feature_description: str | None = None   # kind="feature": what to build (or notes on top of the ticket)
     review: bool = True                  # kind="feature": a review agent checks the change before the PR
     review_fix: bool = True              # if it blocks: one round where the coding agent addresses it
+    triage: bool = True                  # feature from a ticket: ask on the ticket first if it's too vague
     ticket_update: bool = True           # on PR: comment on the ticket and move it to its review state
 
     @property
@@ -242,6 +243,7 @@ class Bug:
     lint: dict = field(default_factory=dict)     # gate result: {"passed", "checks": [{"name", "new"}], "retried"}
     code_review: dict = field(default_factory=dict)  # features: review agent's verdict (feature_review.py)
     revision: dict = field(default_factory=dict)     # the round that addressed a blocking review, if any
+    triage: dict = field(default_factory=dict)       # feature tickets: clear?, questions asked, assumptions
 
 
 @dataclass
@@ -263,6 +265,8 @@ class Job:
 
     def to_dict(self, since: int = 0, full: bool = True) -> dict[str, Any]:
         d = asdict(self)
+        for b in d["bugs"]:
+            b["report_display"] = display_report(b["report"])
         d["events"] = [e for e in d["events"] if e["seq"] > since][-500:]
         if not full:
             d.pop("bugs")
@@ -312,7 +316,8 @@ class JobStore:
                 job = Job(id=d["id"], config=JobConfig.from_dict(d["config"]),
                           **{k: d[k] for k in ("status", "created", "finished", "repo", "baseline", "events",
                                                "error", "image", "profile", "ticket", "resumes") if k in d})
-                job.bugs = [Bug(**b) for b in d.get("bugs", [])]
+                known = {f.name for f in dataclasses.fields(Bug)}   # derived keys (report_display) are dropped
+                job.bugs = [Bug(**{k: v for k, v in b.items() if k in known}) for b in d.get("bugs", [])]
                 if job.status not in ("done", "failed", "cancelled"):
                     if resumable(job):
                         self.interrupted.append(job.id)   # JobRunner re-runs it; until then it reads as queued
@@ -400,10 +405,12 @@ class JobRunner:
                  forge_factory: ForgeFactory | None = None, build_image: Callable[..., str] | None = None,
                  max_jobs: int = 2, ticket_fetcher: Callable[[str], Ticket] | None = None,
                  ticket_parser: Callable[[str], Any] | None = None,
-                 ticket_reporter: Callable[[Ticket, str], dict] | None = None, resume: bool = True):
+                 ticket_reporter: Callable[[Ticket, str], dict] | None = None, resume: bool = True,
+                 ticket_commenter: Callable[[Ticket, str], dict] | None = None):
         self.store, self.backend = store, backend
         self.fetch_ticket = ticket_fetcher or fetch_ticket
         self.report_ticket = ticket_reporter or report_ticket
+        self.comment_ticket = ticket_commenter or (lambda t, body: report_ticket(t, body, move=False))
         self.parse_ticket = ticket_parser or (parse_ticket_ref if ticket_fetcher is None else (lambda ref: None))
         self.policy_factory = policy_factory or _default_policy_factory
         self.check_credentials = check_model_credentials if policy_factory is None else (lambda model: None)
@@ -652,6 +659,12 @@ class JobRunner:
                 self.store.save(job)
                 return
 
+            if cfg.kind == "feature" and job.ticket and cfg.triage and job.bugs:
+                self._stage(job, "triage", "checking the ticket is clear enough to build")
+                if not self._triage(job, job.bugs[0]):
+                    job.status, job.finished = "done", time.time()
+                    self._log(job, "done: waiting for answers on the ticket")
+                    return
             todo = [b for b in job.bugs if b.status == "queued"]
             if todo and cfg.kind == "feature":
                 self._stage(job, "fixing", "implementing the feature")
@@ -991,6 +1004,37 @@ class JobRunner:
         finally:
             self.store.save(job)
 
+    def _triage(self, job: Job, bug: Bug) -> bool:
+        """False when the ticket is too vague to build: its questions go on the ticket."""
+        from .triage import assumptions_text, questions_comment, triage
+        try:
+            t = triage(lambda: self.policy_factory(job.config.model), lambda: self._env(job), bug.report,
+                       self._memory(job, bug.report), on_step=self._step_logger(job, bug, "triage step"))
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - the check helps; it mustn't sink the run
+            self._log(job, f"couldn't check the ticket ({type(e).__name__}: {e}); building it as written", bug)
+            return True
+        bug.triage = t
+        if t["clear"]:
+            if t["assumptions"]:
+                bug.problem_statement += "\n\n" + assumptions_text(t["assumptions"])
+                self._log(job, f"ticket is clear; {len(t['assumptions'])} small open point(s) get stated defaults", bug)
+            else:
+                self._log(job, "ticket is clear enough to build", bug)
+            return True
+        bug.status = "needs_info"
+        self._log(job, f"the ticket leaves {len(t['questions'])} question(s) open; asking on {job.ticket['key']} "
+                       "instead of guessing", bug)
+        try:
+            self.comment_ticket(as_ticket(job.ticket), questions_comment(job.ticket["key"], t["questions"]))
+            t["asked"] = True
+            self._log(job, f"posted the questions on {job.ticket['key']}", bug)
+        except (TicketError, OSError) as e:
+            t["asked"] = False
+            self._log(job, f"couldn't comment on {job.ticket['key']} ({e}); the questions are on this run", bug)
+        return False
+
     def _log_feature_result(self, job: Job, bug: Bug) -> None:
         v = bug.verification
         new_tests = v.get("new_tests") or {}
@@ -1207,6 +1251,13 @@ def sensitive_paths(patch: str) -> list[str]:
     return sorted({f for f in files if SENSITIVE.search(f)})
 
 
+def display_report(report: str) -> str:
+    """The request as people read it: without the untrusted-ticket fence the agent's copy carries."""
+    from .tickets import UNTRUSTED_NOTE
+    text = (report or "").replace(UNTRUSTED_NOTE + "\n", "")
+    return re.sub(r"^<ticket [^>\n]*>\n|^</ticket>$", "", text, flags=re.M).strip()
+
+
 def fix_status(source: str, v: dict) -> str:
     """A verified change's status from its test results (_verify)."""
     new_tests = v.get("new_tests") or {}
@@ -1341,11 +1392,15 @@ def _pr_body(job: Job, bug: Bug) -> str:
     if t:
         link = f"[{t['key']}]({t['url']})" if t.get("url") else t["key"]
         lines += ["## Ticket", "", f"{link}: {t['title']}", ""]
-    if bug.report and feature:
-        lines += ["## Request", ""] + ["> " + ln for ln in bug.report.splitlines()] + [""]
-    elif bug.report:
+    report = display_report(bug.report)
+    if report and feature:
+        lines += ["## Request", ""] + ["> " + ln for ln in report.splitlines()] + [""]
+    elif report:
         who = "Found by the analysis agent." if bug.source == "analysis" else "Reported by the user."
-        lines += ["## Bug report", "", who, ""] + ["> " + ln for ln in bug.report.splitlines()] + [""]
+        lines += ["## Bug report", "", who, ""] + ["> " + ln for ln in report.splitlines()] + [""]
+    if (bug.triage or {}).get("assumptions"):
+        lines += ["## Assumptions", "", "The ticket left these open; the agent used these defaults (check them):", ""] \
+            + [f"- {a}" for a in bug.triage["assumptions"]] + [""]
     if bug.review:
         r = bug.review
         verdict = "high confidence" if r.get("confidence") == "high" else "low confidence; the user chose to fix it"

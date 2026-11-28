@@ -153,7 +153,17 @@ class FeaturePolicy(ScriptedPolicy):
     tasks: list = []
     review_tasks: list = []
 
+    verdict = {"clear": True, "questions": [], "assumptions": []}   # the triage agent's answer
+    triage_tasks: list = []
+
     def reset(self, system, task):
+        if "You decide whether a feature request is clear" in system:
+            FeaturePolicy.triage_tasks.append(task)
+            self._steps = [("verdict", Action("create_file", {"path": "scratch_triage.json",
+                                                              "content": json.dumps(FeaturePolicy.verdict)})),
+                           ("done", Action("submit", {}))]
+            self._i = 0
+            return
         if "You review a change before it becomes a pull request" in system:
             FeaturePolicy.review_tasks.append(task)
             content = json.dumps(self.review) if self.review else "not json"
@@ -174,16 +184,23 @@ class FeaturePolicy(ScriptedPolicy):
 REPORTS: list = []
 
 
-def _feature_runner(tmp_path, reporter=None, **policy):
+COMMENTS: list = []
+
+
+def _feature_runner(tmp_path, reporter=None, verdict=None, commenter=None, **policy):
     RecordingForge.opened, FeaturePolicy.tasks, FeaturePolicy.review_tasks = [], [], []
+    FeaturePolicy.triage_tasks = []
+    FeaturePolicy.verdict = verdict or {"clear": True, "questions": [], "assumptions": []}
     REPORTS.clear()
+    COMMENTS.clear()
 
     def record(ticket, body):
         REPORTS.append((ticket, body))
         return {"commented": True, "moved_to": "In Review"}
     return J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda model: FeaturePolicy(**policy),
                        forge_factory=lambda ref, wd: RecordingForge(ref, wd),
-                       ticket_fetcher=lambda ref: TICKET, ticket_reporter=reporter or record)
+                       ticket_fetcher=lambda ref: TICKET, ticket_reporter=reporter or record,
+                       ticket_commenter=commenter or (lambda t, b: COMMENTS.append((t.key, b)) or {"commented": True}))
 
 
 def test_feature_from_ticket_ships_its_tests_and_links_the_ticket(tmp_path):
@@ -548,3 +565,73 @@ def test_a_restart_doesnt_rerun_find_bugs_runs_or_jobs_with_a_pr(tmp_path):
     d["bugs"][0]["pr"] = {"state": "open", "url": "https://example.test/pr/1"}
     p.write_text(json.dumps(d))
     assert J.JobStore(tmp_path / "jobs").interrupted == []
+
+
+
+# ---- triage: vague tickets get questions, not guesses ------------------------------------------
+VAGUE = {"clear": False, "questions": ["Should mul() accept floats or only ints?", "Where should it live?"],
+         "assumptions": []}
+
+
+def test_a_vague_ticket_gets_questions_instead_of_a_build(tmp_path):
+    runner = _feature_runner(tmp_path, verdict=VAGUE)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    auto_pr=True, profile=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert job.status == "done" and bug.status == "needs_info" and bug.patch == ""
+    assert FeaturePolicy.tasks == [] and RecordingForge.opened == []              # nothing built, no PR
+    [ttask] = FeaturePolicy.triage_tasks
+    assert "calc.ops needs mul(a, b)." in ttask
+    [(key, body)] = COMMENTS
+    assert key == "ENG-7" and "1. Should mul() accept floats or only ints?" in body and "2. Where" in body
+    assert bug.triage["asked"] and REPORTS == []                                 # commented, not moved
+
+
+def test_a_clear_ticket_builds_with_its_assumptions_stated(tmp_path):
+    verdict = {"clear": True, "questions": [], "assumptions": ["mul() takes ints and floats"]}
+    runner = _feature_runner(tmp_path, verdict=verdict)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    auto_pr=True, profile=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert bug.status == "implemented" and COMMENTS == []
+    [task] = FeaturePolicy.tasks
+    assert "use these defaults" in task and "- mul() takes ints and floats" in task
+    [pr] = RecordingForge.opened
+    assert "## Assumptions" in pr["body"] and "- mul() takes ints and floats" in pr["body"]
+    assert T.UNTRUSTED_NOTE not in pr["body"] and "<ticket" not in pr["body"]    # the fence is the agent's only
+    assert "> calc.ops needs mul(a, b)." in pr["body"]
+    d = job.to_dict()
+    assert T.UNTRUSTED_NOTE not in d["bugs"][0]["report_display"] and "calc.ops needs mul" in d["bugs"][0]["report_display"]
+
+
+def test_triage_can_be_turned_off_and_only_runs_for_feature_tickets(tmp_path):
+    runner = _feature_runner(tmp_path, verdict=VAGUE)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7",
+                                    triage=False, profile=False))
+    _wait(job)
+    assert job.bugs[0].status == "implemented" and FeaturePolicy.triage_tasks == []
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path / "b")), kind="feature", profile=False,
+                                    feature_description="Add mul(a, b) to calc.ops"))
+    _wait(job)
+    assert FeaturePolicy.triage_tasks == []                                      # no ticket to ask on
+
+
+def test_a_failed_comment_keeps_the_questions_on_the_run(tmp_path):
+    def broken(t, body):
+        raise T.TicketError("token rejected")
+    runner = _feature_runner(tmp_path, verdict=VAGUE, commenter=broken)
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7", profile=False))
+    _wait(job)
+    [bug] = job.bugs
+    assert bug.status == "needs_info" and bug.triage["asked"] is False and len(bug.triage["questions"]) == 2
+
+
+def test_triage_without_questions_or_verdict_counts_as_clear(tmp_path):
+    from coding_agent.web import triage as TR
+    assert TR.questions_comment("ENG-1", ["a?"]).count("1. a?") == 1
+    runner = _feature_runner(tmp_path, verdict={"clear": False, "questions": []})
+    job = runner.submit(J.JobConfig(repo_url=str(make_remote(tmp_path)), kind="feature", ticket="ENG-7", profile=False))
+    _wait(job)
+    assert job.bugs[0].status == "implemented"
