@@ -147,7 +147,7 @@ class ReviewConfig:
     max_verify: int = 4
     trust_required: int = 3          # unchanged drafts in a row before auto-post takes effect (0 = off)
     previous: str | None = None      # id of an earlier review of this PR: review what changed since
-    source: str = "manual"           # manual | watch
+    source: str = "manual"           # manual | watch | webhook
     user_rules: str | None = None    # unused here; JobRunner._profile reads it
 
     @classmethod

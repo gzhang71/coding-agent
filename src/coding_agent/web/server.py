@@ -46,6 +46,9 @@ API
   POST /api/repos           {repo_url, model?, setup_cmd?}   register a repo (returns the run doing it)
   GET  /api/repos/<id>                     record, full profile (checks, rules, map) and memory notes
   POST /api/repos/<id>/refresh             profile the repo again (e.g. after its config files changed)
+  GET  /api/hooks                          webhook settings (label, ticket prefix -> repo, PR reviews)
+  POST /api/hooks                          change them
+  POST /api/hooks/{linear,jira,github}     signed webhooks: labelled tickets start runs, new PRs start reviews
   POST /api/prs/sync                       check the agent's open PRs: merged confirms their memory notes
   POST /api/repos/<id>/notes/<n>/delete    drop a wrong note from the repo's memory
   GET  /api/profiles/<owner/repo>          a repo's conventions profile (checks, rules, your rules)
@@ -80,6 +83,8 @@ log = logging.getLogger(__name__)
 
 def make_handler(runner: JobRunner, reviews: ReviewRunner):
     store = runner.store
+    from .hooks import Hooks
+    hooks = Hooks(runner, reviews, store.root / "hooks.json")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "repo-fix"
@@ -164,6 +169,8 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                 slugs = sorted(set(fb) | {r.repo.get("slug") for r in reviews.store.list() if r.repo.get("slug")})
                 return self._json([{"slug": sl, **reviews.feedback.repo(sl), "settings": reviews.settings(sl),
                                     "trust_required": 3} for sl in slugs])
+            if path == "/api/hooks":
+                return self._json(hooks.get())
             if path == "/api/reviews/watch":
                 return self._json(reviews.watcher.get() if reviews.watcher else {"error": "no watcher"})
             m = re.fullmatch(r"/api/reviews/([\w-]+)(/report\.md)?", path)
@@ -209,6 +216,13 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
             if not self._same_origin():
                 return self._err(403, "cross-origin request refused")
             path = urlparse(self.path).path.rstrip("/")
+            m = re.fullmatch(r"/api/hooks/(linear|jira|github)", path)
+            if m:                                          # signed with a shared secret; needs the raw body
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 5_000_000:
+                    return self._err(413, "request too large")
+                code, out = hooks.handle(m.group(1), self.headers, self.rfile.read(n) if n else b"")
+                return self._json(out, code)
             try:
                 body = self._body()
             except (ValueError, json.JSONDecodeError) as e:
@@ -231,6 +245,11 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                     return self._json(reviews.refresh_voice())
                 except Exception as e:  # noqa: BLE001 - token missing, GitHub down...
                     return self._err(400, f"couldn't fetch your comments from GitHub: {e}")
+            if path == "/api/hooks":
+                try:
+                    return self._json(hooks.configure(body))
+                except (ValueError, TypeError) as e:
+                    return self._err(400, str(e))
             if path == "/api/reviews/watch":
                 return self._json(reviews.watcher.configure(body))
             if path == "/api/prs/sync":

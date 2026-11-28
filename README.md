@@ -244,6 +244,17 @@ result, and moves the ticket to a state with "review" in its name (Linear: the t
 (+ `JIRA_EMAIL` for Jira Cloud); see `.env.example`. A bare key like `ENG-123` works when only one
 tracker is connected. Jira credentials are only sent to `JIRA_BASE_URL`.
 
+**Webhooks** (`/api/hooks/*`; settings at `GET/POST /api/hooks`). Add the agent's label
+(default `agent`) to a Linear or Jira ticket and a run starts: a bug fix if the ticket is a bug
+(type or label), otherwise a feature. The repo comes from the ticket key's prefix (`"repos":
+{"ENG": "https://github.com/acme/shop"}`, plus a `default`). The same ticket isn't started twice
+within an hour or while a run for it is active. A GitHub `pull_request` webhook starts a review
+when a PR opens, for repos you list once you turn reviews on (`"reviews": {"enabled": true,
+"repos": ["acme/shop"]}`). Reviews start as drafts, and drafts and the agent's own PRs are
+skipped. Each hook is refused unless its secret is set (`LINEAR_WEBHOOK_SECRET`,
+`JIRA_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_SECRET`) and the request's HMAC-SHA256 signature matches.
+The server listens on 127.0.0.1, so expose only `/api/hooks/*` through a tunnel or proxy.
+
 **Review PRs** (`/reviews` on the same server): paste a GitHub PR URL. It checks CI, runs the tests
 and the repo's checks base vs PR, and a reviewer agent writes a review in your voice (learned from
 your past PR comments; edit it under "Your review voice"). It approves only when the reviewer says
