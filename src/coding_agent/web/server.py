@@ -1,4 +1,5 @@
-"""Local web UI for repo-fix: paste a repo URL, the agent fixes its bugs, you open PRs.
+"""Local web UI for repo-fix: paste a repo URL (and optionally a Linear / Jira ticket); the agent fixes
+its bugs or builds the feature, and you open PRs.
 
     repo-fix serve [--port 8765] [--host 127.0.0.1] [--jobs-dir runs/web]
 
@@ -7,10 +8,12 @@ default: anyone who can reach it can make the server clone repos and push branch
 GitHub credentials, so don't expose it without putting auth in front.
 
 API
-  GET  /api/config                         models, backend, GitHub auth available
+  GET  /api/config                         models, backend, GitHub auth, connected ticket trackers
   GET  /api/jobs                           job summaries
   POST /api/jobs            {repo_url,...} start a job (JobConfig fields)
                                            bug_description: fix only that bug
+                                           ticket: Linear / Jira issue URL or key
+                                           kind: "bugs" (default) | "feature" (+ feature_description)
   GET  /api/jobs/<id>?since=<seq>          job state + events after seq
   POST /api/jobs/<id>/cancel
   POST /api/jobs/<id>/delete               remove a finished run (folder + docker images; not its PRs)
@@ -56,6 +59,7 @@ from .forge import ForgeError, github_token
 from .jobs import DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
 from .profile import parse_user_rules
 from .review import ReviewConfig, ReviewRunner, ReviewStore
+from .tickets import configured as tickets_configured
 
 STATIC = Path(__file__).parent / "static"
 MODELS = [("claude-opus-5-5", "Claude Opus 5.5 (teacher)"), ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -144,7 +148,7 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
             if path == "/api/config":
                 return self._json({"models": [{"id": m, "label": l} for m, l in MODELS],
                                    "default_test_cmd": DEFAULT_TEST_CMD, "backend": runner.backend,
-                                   "github_auth": bool(github_token())})
+                                   "github_auth": bool(github_token()), "tickets": tickets_configured()})
             if path == "/api/jobs":
                 return self._json([j.to_dict(full=False) for j in store.list()])
             m = re.fullmatch(r"/api/jobs/([\w-]+)", path)

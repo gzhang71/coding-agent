@@ -53,8 +53,8 @@ details summary { cursor: pointer; color: var(--muted); margin-top: 14px; }
 .jobhead .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
 .jobhead .actions { margin-left: auto; display: flex; gap: 8px; }
 .badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--idle-bg); color: var(--muted); white-space: nowrap; }
-.b-verified, .b-done, .b-open { background: var(--ok-bg); color: var(--ok); }
-.b-fixing, .b-checking, .b-verifying, .b-profiling, .b-cloning, .b-setup, .b-discovering, .b-analyzing, .b-reviewing, .b-approved, .b-running, .b-opening { background: var(--run-bg); color: var(--run); }
+.b-verified, .b-implemented, .b-done, .b-open { background: var(--ok-bg); color: var(--ok); }
+.b-fixing, .b-ticket, .b-checking, .b-verifying, .b-profiling, .b-cloning, .b-setup, .b-discovering, .b-analyzing, .b-reviewing, .b-approved, .b-running, .b-opening { background: var(--run-bg); color: var(--run); }
 .b-unverified, .b-no_fix, .b-cancelled, .b-needs_review { background: var(--warn-bg); color: var(--warn); }
 .review { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-size: 13px; }
 .review .head { font-weight: 600; margin-bottom: 4px; }
@@ -125,3 +125,8 @@ header nav a.on { background: var(--idle-bg); color: var(--ink); }
 .b-fetching, .b-editing, .b-posting { background: var(--run-bg); color: var(--run); }
 .sample { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .sample span { flex: 1; white-space: pre-wrap; }
+.modes { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 14px; border-radius: 10px; background: var(--idle-bg); }
+.modes label { display: flex; align-items: center; margin: 0; padding: 6px 14px; border-radius: 7px; cursor: pointer; font-weight: 600; color: var(--muted); }
+.modes input { position: absolute; opacity: 0; pointer-events: none; }
+.modes label:has(input:checked) { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.modes label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }

@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>Coding Agent</h1>
-  <nav><a href="/" class="on">Fix bugs</a><a href="/reviews">Review PRs</a></nav>
+  <nav><a href="/" class="on">Coding Agent</a><a href="/reviews">Review PRs</a></nav>
   <div class="pills" id="pills"></div>
 </header>
 <div id="offline" class="offline" hidden>Can't reach the server. Retrying… (is <code>repo-fix serve</code> running?)</div>
@@ -37,24 +37,28 @@ const api = async (path, opts = {}) => {
   return data;
 };
 function setOffline(on) { const el = document.getElementById("offline"); if (el) el.hidden = !on; }
-const ACTIVE = new Set(["queued", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
+const ACTIVE = new Set(["queued", "ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
 const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying"]);
 const REVIEWABLE = new Set(["needs_review", "rejected"]);
 const LABEL = {queued: "queued", cloning: "cloning", setup: "installing deps", discovering: "finding bugs", fixing: "fixing",
   done: "done", failed: "failed", cancelled: "cancelled", verifying: "verifying", verified: "verified",
   unverified: "unverified", regressed: "regressed", no_fix: "no fix", open: "PR open", opening: "opening PR",
   analyzing: "analyzing", reviewing: "reviewing", needs_review: "needs your review", rejected: "reviewer: not a bug",
-  approved: "approved", dismissed: "dismissed", profiling: "learning conventions", checking: "running checks"};
+  approved: "approved", dismissed: "dismissed", profiling: "learning conventions", checking: "running checks",
+  ticket: "reading ticket", implemented: "implemented"};
+const isSingle = c => c.kind === "feature" || !!c.bug_description || !!c.ticket;
 const badge = s => `<span class="badge b-${esc(s)}">${esc(LABEL[s] || s)}</span>`;
 const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
 const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 
-let lastSig = null, CONFIG = null, current = null, pollTimer = null, events = [], lastSeq = 0, openDiffs = new Set(), confirming = null, logFilter = null;
+let nextPrefill = null, lastSig = null, CONFIG = null, current = null, pollTimer = null, events = [], lastSeq = 0, openDiffs = new Set(), confirming = null, logFilter = null;
 
 async function loadConfig() {
   CONFIG = await api("/api/config");
   $("#pills").innerHTML = `<span class="pill ${CONFIG.backend === "docker" ? "ok" : "bad"}">sandbox: ${esc(CONFIG.backend)}</span>
-    <span class="pill ${CONFIG.github_auth ? "ok" : "bad"}">${CONFIG.github_auth ? "GitHub connected" : "GitHub not connected"}</span>`;
+    <span class="pill ${CONFIG.github_auth ? "ok" : "bad"}">${CONFIG.github_auth ? "GitHub connected" : "GitHub not connected"}</span>
+    ${CONFIG.tickets.linear ? `<span class="pill ok">Linear connected</span>` : ""}
+    ${CONFIG.tickets.jira ? `<span class="pill ok">Jira connected</span>` : ""}`;
 }
 
 async function loadJobs() {
@@ -62,7 +66,8 @@ async function loadJobs() {
   $("#jobs").innerHTML = jobs.length ? jobs.map(j => `
     <a class="joblink ${current === j.id ? "active" : ""}" href="#/job/${esc(j.id)}">
       <div class="slug">${esc(j.repo.slug || j.config.repo_url)}</div>
-      <div class="meta">${badge(j.status)}<span>${j.n_verified}/${j.n_bugs} fixed</span><span>${ago(j.created)}</span></div>
+      <div class="meta">${badge(j.status)}<span>${j.config.kind === "feature" ? `feature${j.ticket && j.ticket.key ? ` ${esc(j.ticket.key)}` : ""}`
+        : `${j.n_verified}/${j.n_bugs} fixed`}</span><span>${ago(j.created)}</span></div>
     </a>`).join("") : `<div class="empty">No runs yet</div>`;
 }
 
@@ -71,13 +76,19 @@ function renderNew(prefill = {}) {
   const models = CONFIG.models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
   $("#main").innerHTML = `
   <div class="card">
-    <h2 style="margin:0 0 4px;font-size:20px">Fix the bugs in a repository</h2>
-    <div class="hint">The agent clones the repo and fixes the bug you describe. Leave the description empty and it finds bugs itself: failing tests, plus an analysis agent that reads the code and a reviewer agent that checks each finding. Fixes run in an isolated sandbox and are re-tested; each becomes its own pull request.</div>
+    <div class="modes" role="radiogroup" aria-label="What should the agent do?">
+      <label><input type="radio" name="kind" value="bugs" ${prefill.kind === "feature" ? "" : "checked"}> Fix bugs</label>
+      <label><input type="radio" name="kind" value="feature" ${prefill.kind === "feature" ? "checked" : ""}> Build a feature</label>
+    </div>
+    <h2 id="newtitle" style="margin:0 0 4px;font-size:20px"></h2>
+    <div class="hint" id="newhint"></div>
     <form id="newform">
       <label for="repo_url">Repository URL/Path <span class="hint">(a GitHub URL, any git URL, or a folder on this machine; PRs need a GitHub repo, otherwise you get patches)</span></label>
       <input class="big" id="repo_url" type="text" placeholder="https://github.com/owner/repo  or  /path/to/local/repo" autocomplete="off" required value="${esc(prefill.repo_url || "")}">
-      <label for="bug_description">Describe the bug <span class="hint">(optional: leave empty to find bugs automatically)</span></label>
-      <textarea class="prose" id="bug_description" maxlength="20000" placeholder="What goes wrong, how to trigger it, and what you expected. Error messages and stack traces help.">${esc(prefill.bug_description || "")}</textarea>
+      <label for="ticket">Linear or Jira ticket <span class="hint" id="tickethint"></span></label>
+      <input id="ticket" type="text" autocomplete="off" placeholder="https://linear.app/team/issue/ENG-123  or  https://site.atlassian.net/browse/PROJ-45" value="${esc(prefill.ticket || "")}">
+      <label for="bug_description" id="desclabel"></label>
+      <textarea class="prose" id="bug_description" maxlength="20000">${esc(prefill.description || "")}</textarea>
       <div class="row">
         <div><label for="model">Model</label><select id="model">${models}</select></div>
         <div><label for="branch">Branch <span class="hint">(default branch if empty)</span></label><input id="branch" type="text" placeholder="default branch"></div>
@@ -87,12 +98,12 @@ function renderNew(prefill = {}) {
       <div class="checks">
         <label><input type="checkbox" id="src_tests" checked> Failing tests <span class="hint">(fixes are verified by re-running them)</span></label>
         <label><input type="checkbox" id="src_issues"> Open GitHub issues labeled <code>bug</code> <span class="hint">(no test to verify; marked unverified)</span></label>
-        <label><input type="checkbox" id="analyze" checked> Analysis agent <span class="hint">(reads the code for bugs the tests miss; a reviewer checks each one. High-confidence fixes get a PR automatically, the rest wait for you)</span></label>
+        <label><input type="checkbox" id="analyze" ${prefill.analyze === false ? "" : "checked"}> Analysis agent <span class="hint">(reads the code for bugs the tests miss; a reviewer checks each one. High-confidence fixes get a PR automatically, the rest wait for you)</span></label>
       </div></div>
       <label>Pull requests</label>
       <div class="checks">
-        <label><input type="radio" name="prmode" value="review" checked> Let me review each fix, then open PRs</label>
-        <label><input type="radio" name="prmode" value="auto"> Open PRs automatically for verified fixes <span class="hint">(high-confidence analysis findings always get one)</span></label>
+        <label><input type="radio" name="prmode" value="review" checked> <span id="pr_review_label">Let me review each fix, then open PRs</span></label>
+        <label><input type="radio" name="prmode" value="auto"> <span id="pr_auto_label"></span></label>
       </div>
       <details>
         <summary>Advanced</summary>
@@ -102,11 +113,11 @@ function renderNew(prefill = {}) {
         <textarea id="setup_cmd" placeholder="pip install -e '.[test]'"></textarea>
         <div class="row">
           <div><label for="workers">Fix in parallel</label><input id="workers" type="number" min="1" max="8" value="2"></div>
-          <div><label for="max_steps">Max agent steps per bug</label><input id="max_steps" type="number" min="5" max="150" value="40"></div>
+          <div><label for="max_steps">Max agent steps per task</label><input id="max_steps" type="number" min="5" max="150" value="40"></div>
           <div><label for="test_timeout">Test timeout (s)</label><input id="test_timeout" type="number" min="30" max="7200" value="900"></div>
         </div>
         <div class="checks" style="margin-top:14px">
-          <label><input type="checkbox" id="profile" checked> Learn the repo's conventions <span class="hint">(its lint, format and type checks; a fix that adds violations gets one cleanup try, then no automatic PR)</span></label>
+          <label><input type="checkbox" id="profile" ${prefill.profile === false ? "" : "checked"}> Learn the repo's conventions <span class="hint">(its lint, format and type checks; a fix that adds violations gets one cleanup try, then no automatic PR)</span></label>
         </div>
         <label for="user_rules">Your rules for this repo <span class="hint">(optional, one per line; saved for the repo and given to the agent ahead of the repo's own conventions. Leave empty to keep the saved ones)</span></label>
         <textarea class="prose" id="user_rules" style="min-height:70px" placeholder="Use logging, never print&#10;Keep public function signatures unchanged"></textarea>
@@ -117,31 +128,64 @@ function renderNew(prefill = {}) {
       </div>
       <div id="formerr"></div>
     </form>
-    <div class="how">
-      <div><b>1. Clone</b>Your GitHub login is used for private repos; nothing leaves this machine except the model calls.</div>
-      <div><b>2. Sandbox</b>Dependencies install once; the agent then works in containers with no network.</div>
-      <div><b>3. Find & review</b>Without a description, failing tests become bugs, and an analysis agent's findings are checked by a reviewer agent.</div>
-      <div><b>4. Verify</b>A fix counts only if its tests pass and nothing that passed before breaks.</div>
-      <div><b>5. PRs</b>One branch and PR per fix, each based on the original commit.</div>
-    </div>
+    <div class="how" id="how"></div>
   </div>`;
+  const trackers = ["linear", "jira"].filter(t => CONFIG.tickets[t]).map(t => t === "linear" ? "Linear" : "Jira");
+  $("#tickethint").textContent = trackers.length ? `(optional: ${trackers.join(" or ")} is connected; paste the issue URL${trackers.length === 1 ? " or key" : ""})`
+    : "(not connected: set LINEAR_API_KEY, or JIRA_BASE_URL and JIRA_API_TOKEN, in .env and restart the server)";
+  $("#ticket").disabled = !trackers.length;
+  const HOW = {
+    bugs: [["1. Clone", "Your GitHub login is used for private repos; nothing leaves this machine except the model calls."],
+      ["2. Sandbox", "Dependencies install once; the agent then works in containers with no network."],
+      ["3. Find & review", "Without a description or ticket, failing tests become bugs, and an analysis agent's findings are checked by a reviewer agent."],
+      ["4. Verify", "A fix counts only if its tests pass and nothing that passed before breaks."],
+      ["5. PRs", "One branch and PR per fix, each based on the original commit."]],
+    feature: [["1. Ticket", "The ticket's title, description and recent comments become the request, plus any notes you add."],
+      ["2. Sandbox", "Dependencies install once; the agent then works in a container with no network."],
+      ["3. Build", "The agent follows the repo's structure and conventions and writes tests for the new behavior."],
+      ["4. Verify", "The full suite runs again: nothing that passed before may break, and its new tests must pass."],
+      ["5. PR", "One branch and PR, named after the ticket so Linear or Jira links it."]],
+  };
   const syncMode = () => {
-    const described = !!$("#bug_description").value.trim();
+    const kind = document.querySelector("input[name=kind]:checked").value, feature = kind === "feature";
+    const ticket = !!$("#ticket").value.trim(), described = feature || ticket || !!$("#bug_description").value.trim();
     document.querySelectorAll(".auto-only").forEach(el => {
       el.classList.toggle("off", described);
       el.querySelectorAll("input").forEach(i => i.disabled = described);
     });
-    $("#startbtn").textContent = described ? "Fix this bug" : "Find and fix bugs";
+    $("#newtitle").textContent = feature ? "Build a feature" : "Fix the bugs in a repository";
+    $("#newhint").textContent = feature
+      ? "Give the agent a Linear or Jira ticket, a description, or both. It implements the feature in an isolated sandbox, adds tests, re-runs the whole suite, and opens one pull request."
+      : "The agent clones the repo and fixes the bug you describe or the ticket you paste. Leave both empty and it finds bugs itself: failing tests, plus an analysis agent that reads the code and a reviewer agent that checks each finding. Fixes run in an isolated sandbox and are re-tested; each becomes its own pull request.";
+    $("#desclabel").innerHTML = feature
+      ? `Describe the feature <span class="hint">${ticket ? "(optional: extra notes on top of the ticket)" : "(or paste a ticket above)"}</span>`
+      : `Describe the bug <span class="hint">${ticket ? "(optional: extra notes on top of the ticket)" : "(optional: leave this and the ticket empty to find bugs automatically)"}</span>`;
+    $("#bug_description").placeholder = feature
+      ? "What to build, who it's for, and how you'll know it works. Acceptance criteria and examples help."
+      : "What goes wrong, how to trigger it, and what you expected. Error messages and stack traces help.";
+    $("#pr_review_label").textContent = feature ? "Let me review the change, then open the PR" : "Let me review each fix, then open PRs";
+    $("#pr_auto_label").innerHTML = feature ? `Open the PR automatically once it's implemented <span class="hint">(its new tests pass and nothing else breaks)</span>`
+      : `Open PRs automatically for verified fixes <span class="hint">(high-confidence analysis findings always get one)</span>`;
+    const steps = $("#max_steps");
+    if (feature && steps.value === "40") steps.value = "60";
+    if (!feature && steps.value === "60") steps.value = "40";
+    $("#startbtn").textContent = feature ? "Build this feature" : described ? "Fix this bug" : "Find and fix bugs";
+    $("#how").innerHTML = HOW[kind].map(([h, t]) => `<div><b>${esc(h)}</b>${esc(t)}</div>`).join("");
   };
-  $("#bug_description").addEventListener("input", syncMode);
+  ["#bug_description", "#ticket"].forEach(id => $(id).addEventListener("input", syncMode));
+  document.querySelectorAll("input[name=kind]").forEach(r => r.addEventListener("change", syncMode));
   syncMode();
   $("#newform").addEventListener("submit", async e => {
     e.preventDefault();
-    const bug_description = $("#bug_description").value.trim() || null;
+    const kind = document.querySelector("input[name=kind]:checked").value;
+    const description = $("#bug_description").value.trim() || null, ticket = $("#ticket").value.trim() || null;
     const sources = [$("#src_tests").checked && "tests", $("#src_issues").checked && "issues"].filter(Boolean);
     const analyze = $("#analyze").checked;
-    if (!bug_description && !sources.length && !analyze) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
-    const body = {repo_url: $("#repo_url").value.trim(), bug_description, analyze, model: $("#model").value, branch: $("#branch").value.trim() || null,
+    if (kind === "feature" && !description && !ticket) { $("#formerr").innerHTML = `<div class="error">Paste a ticket or describe the feature.</div>`; return; }
+    if (kind === "bugs" && !description && !ticket && !sources.length && !analyze) { $("#formerr").innerHTML = `<div class="error">Pick at least one bug source.</div>`; return; }
+    const body = {repo_url: $("#repo_url").value.trim(), kind, ticket,
+      bug_description: kind === "bugs" ? description : null, feature_description: kind === "feature" ? description : null,
+      analyze, model: $("#model").value, branch: $("#branch").value.trim() || null,
       max_bugs: +$("#max_bugs").value, sources, auto_pr: document.querySelector("input[name=prmode]:checked").value === "auto",
       test_cmd: $("#test_cmd").value.trim(), setup_cmd: $("#setup_cmd").value.trim() || null,
       profile: $("#profile").checked, user_rules: $("#user_rules").value.trim() || null,
@@ -180,11 +224,12 @@ async function openJob(id) {
 }
 
 function stages(job) {
-  const order = ["cloning", "setup", "profiling", "discovering", "analyzing", "fixing", "done"];
-  const names = {cloning: "Clone", setup: "Environment", profiling: "Conventions", discovering: job.config.bug_description ? "Baseline tests" : "Find bugs",
-    analyzing: "Analyze & review", fixing: "Fix & verify", done: "Review & PRs"};
-  const analyzes = job.config.analyze && !job.config.bug_description;
-  const list = order.filter(s => (s !== "setup" || CONFIG.backend === "docker") && (s !== "analyzing" || analyzes)
+  const order = ["ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing", "done"];
+  const feature = job.config.kind === "feature";
+  const names = {ticket: "Ticket", cloning: "Clone", setup: "Environment", profiling: "Conventions", discovering: isSingle(job.config) ? "Baseline tests" : "Find bugs",
+    analyzing: "Analyze & review", fixing: feature ? "Build & verify" : "Fix & verify", done: feature ? "Review & PR" : "Review & PRs"};
+  const analyzes = job.config.analyze && !isSingle(job.config);
+  const list = order.filter(s => (s !== "ticket" || !!job.config.ticket) && (s !== "setup" || CONFIG.backend === "docker") && (s !== "analyzing" || analyzes)
     && (s !== "profiling" || job.config.profile !== false));
   let idx = list.indexOf(job.status);
   if (job.status === "queued") idx = -1;
@@ -203,6 +248,7 @@ function lastStageReached(job, list) {
   if (job.profile && job.profile.checks) return "discovering";
   if (job.image) return list.includes("profiling") ? "profiling" : "discovering";
   if (job.repo && job.repo.base_sha) return list.includes("setup") ? "setup" : "discovering";
+  if (list.includes("ticket") && !(job.ticket && job.ticket.key)) return "ticket";
   return "cloning";
 }
 
@@ -219,6 +265,9 @@ function bugCard(job, b) {
     const r = v.targets ? v.targets[t] : undefined;
     return `<li class="${r === true ? "y" : r === false ? "n" : "q"}">${r === true ? "✓" : r === false ? "✗" : "•"} ${esc(t)}</li>`;
   }).join("")}${b.tests.length > 12 ? `<li class="q">… ${b.tests.length - 12} more</li>` : ""}</ul>` : "";
+  const nt = Object.entries(v.new_tests || {});
+  const newTests = nt.length ? `<div class="hint" style="margin-top:8px">Tests added by this change</div><ul class="tests">${nt.slice(0, 12).map(([t, ok]) =>
+    `<li class="${ok ? "y" : "n"}">${ok ? "✓" : "✗"} ${esc(t)}</li>`).join("")}${nt.length > 12 ? `<li class="q">… ${nt.length - 12} more</li>` : ""}</ul>` : "";
   const running = b.status === "fixing" || b.status === "verifying" || b.status === "reviewing";
   const live = (running || b.status === "checking") ? `<div class="live">${b.status === "checking" ? "running the repo's checks on the changed files…" : b.status === "verifying" ? "re-running the test suite with the fix…"
     : `${b.status === "reviewing" ? "reviewer · " : ""}step ${b.steps} · ${esc(b.last_action || "thinking…")}`}</div>` : "";
@@ -241,7 +290,7 @@ function bugCard(job, b) {
   else if (b.pr && b.pr.state === "opening") pr = `<button disabled>${badge("opening")}</button>`;
   else if (b.patch && job.repo.can_open_prs) {
     const isConf = confirming === b.id;
-    const risky = b.status !== "verified" || lintFailed;
+    const risky = !["verified", "implemented"].includes(b.status) || lintFailed;
     pr = `<button class="${isConf ? "confirm" : risky ? "" : "primary"}" data-pr="${esc(b.id)}">${isConf ? `Confirm: open PR on ${esc(job.repo.slug)}` : risky ? "Open PR anyway" : "Open PR"}</button>`;
   }
   const meta = [];
@@ -249,16 +298,18 @@ function bugCard(job, b) {
     (v.new_failures && !v.new_failures.length ? ` (no new failures${v.failed ? "; the rest failed before too" : ""})` : ""));
   if (v.new_failures && v.new_failures.length) meta.push(`<span style="color:var(--bad)">new failures: ${v.new_failures.map(esc).slice(0, 4).join(", ")}</span>`);
   if (v.skipped) meta.push(`<span style="color:var(--warn)">not checked for regressions: ${esc(v.skipped)}</span>`);
-  if (b.status === "unverified") meta.push(b.source !== "issue" ? "no test checks this fix; review the diff"
-                                                                    : "no failing test reproduces this issue; review the diff");
+  if (b.status === "unverified") meta.push(b.source === "feature" ? "adds no tests; review the diff"
+    : b.source !== "issue" ? "no test checks this fix; review the diff" : "no failing test reproduces this issue; review the diff");
+  if (b.status === "implemented") meta.push("the agent wrote these tests; review them with the diff");
   return `<div class="bug" id="bug-${esc(b.id)}">
     <div class="top">
       <div class="title">${esc(b.title)}</div>
-      <span class="chip">${b.source === "issue" ? `issue #${esc(b.issue_number)}` : b.source === "described" ? "your report" : b.source === "analysis" ? "analysis" : "failing tests"}</span>
+      <span class="chip">${job.ticket && job.ticket.key && ["feature", "described"].includes(b.source) ? esc(job.ticket.key)
+        : b.source === "feature" ? "feature" : b.source === "issue" ? `issue #${esc(b.issue_number)}` : b.source === "described" ? "your report" : b.source === "analysis" ? "analysis" : "failing tests"}</span>
       ${badge(b.status)}
     </div>
-    ${live}${tests}
-    ${b.report ? `<details ${REVIEWABLE.has(b.status) ? "open" : ""}><summary>Bug report</summary><div class="summarytext">${esc(b.report)}</div></details>` : ""}
+    ${live}${tests}${newTests}
+    ${b.report ? `<details ${REVIEWABLE.has(b.status) ? "open" : ""}><summary>${job.ticket && job.ticket.key ? "Ticket" : b.source === "feature" ? "Request" : "Bug report"}</summary><div class="summarytext">${esc(b.report)}</div></details>` : ""}
     ${review}
     ${b.summary && !running ? `<div class="summarytext">${esc(b.summary)}</div>` : ""}
     ${lint}
@@ -305,7 +356,9 @@ function renderJob(job) {
   $("#main").innerHTML = `
   <div class="card">
     <div class="jobhead">
-      <div><h2>${repoLink}</h2><div class="sub">${base}${esc(job.config.model)} · started ${ago(job.created)}</div></div>
+      <div><h2>${repoLink}</h2><div class="sub">${base}${esc(job.config.model)} · started ${ago(job.created)}</div>
+        ${job.ticket && job.ticket.key ? `<div class="sub">${job.config.kind === "feature" ? "Feature" : "Bug"} from ${job.ticket.url
+          ? `<a href="${esc(job.ticket.url)}" target="_blank" rel="noopener">${esc(job.ticket.key)}</a>` : esc(job.ticket.key)}: ${esc(job.ticket.title)}</div>` : ""}</div>
       <div class="actions">${badge(job.status)}
         ${ACTIVE.has(job.status) ? `<button class="danger" id="cancel">Cancel</button>` : ""}
         <button id="rerun">Run again</button>
@@ -315,14 +368,15 @@ function renderJob(job) {
     ${stages(job)}
     ${job.error ? `<div class="error">${esc(job.error)}</div>` : ""}
     <div class="summary">
-      ${bl}<div class="stat"><b>${n}</b>bugs</div><div class="stat"><b>${ver}</b>verified fixes</div><div class="stat"><b>${prs}</b>PRs open</div>${waiting ? `<div class="stat attn"><b>${waiting}</b>waiting for your review</div>` : ""}
+      ${bl}${job.config.kind === "feature" ? `<div class="stat"><b>${Object.keys((job.bugs[0] && job.bugs[0].verification || {}).new_tests || {}).length}</b>new tests</div>`
+        : `<div class="stat"><b>${n}</b>bugs</div><div class="stat"><b>${ver}</b>verified fixes</div>`}<div class="stat"><b>${prs}</b>PRs open</div>${waiting ? `<div class="stat attn"><b>${waiting}</b>waiting for your review</div>` : ""}
       <div class="grow"></div>
       ${canBulk ? `<button class="${confirming === "*" ? "confirm" : "primary"}" id="bulk">${confirming === "*" ? `Confirm: open ${bulkN} PR${bulkN > 1 ? "s" : ""} on ${esc(job.repo.slug)}` : `Open PRs for ${bulkN} verified fix${bulkN > 1 ? "es" : ""}`}</button>` : ""}
       ${!job.repo.can_open_prs && job.repo.base_sha && n ? `<span class="hint">Not a GitHub repo: download the patches.</span>` : ""}
     </div>
   </div>
   ${conventionsCard(job)}
-  ${n ? `<div class="card"><h3 style="margin:0;font-size:15px">Bugs</h3>${job.bugs.map(b => bugCard(job, b)).join("")}</div>` :
+  ${n ? `<div class="card"><h3 style="margin:0;font-size:15px">${job.config.kind === "feature" ? "Feature" : "Bugs"}</h3>${job.bugs.map(b => bugCard(job, b)).join("")}</div>` :
     job.status === "done" ? `<div class="card empty">No bugs found: the test suite passes${job.config.sources.includes("issues") ? ", there are no open bug issues" : ""}${job.config.analyze ? " and the analysis agent found nothing" : ""}.</div>` : ""}
   <div class="card">
     <h3 style="margin:0 0 10px;font-size:15px">Activity ${logFilter ? `<span class="hint">· ${esc(logFilter)} only</span>` : ""}</h3>
@@ -340,14 +394,10 @@ function renderJob(job) {
     } catch (err) { alertInline(err.message); renderJob(job); }
   };
   $("#rerun").onclick = () => {
-    location.hash = "#/new";
-    setTimeout(() => {
-      $("#repo_url").value = job.config.repo_url;
-      $("#bug_description").value = job.config.bug_description || "";
-      $("#analyze").checked = job.config.analyze !== false;
-      $("#profile").checked = job.config.profile !== false;
-      $("#bug_description").dispatchEvent(new Event("input"));
-    }, 0);
+    const c = job.config;
+    nextPrefill = {repo_url: c.repo_url, kind: c.kind, ticket: c.ticket, analyze: c.analyze, profile: c.profile,
+                   description: c.kind === "feature" ? c.feature_description : c.bug_description};
+    location.hash = "#/new";   // route() renders the form with nextPrefill
   };
   const bulk = $("#bulk");
   if (bulk) bulk.onclick = async () => {
@@ -384,7 +434,7 @@ function alertInline(msg) {
 
 function route() {
   const m = location.hash.match(/^#\/job\/([\w-]+)/);
-  if (m) openJob(m[1]); else renderNew();
+  if (m) openJob(m[1]); else { const p = nextPrefill || {}; nextPrefill = null; renderNew(p); }
 }
 window.addEventListener("hashchange", route);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && confirming) { confirming = null; if (current) openJob(current); } });

@@ -19,8 +19,8 @@ from .tools import ToolState, execute_tool
 
 _PATCH_FILE = ".git/repofix-incoming.patch"
 _DIFF_FILE = ".git/repofix-outgoing.diff"
-_TEST_EXCLUDES = ("':(exclude)tests/**' ':(exclude)**/test_*.py' ':(exclude)**/*_test.py' "
-                  "':(exclude)scratch_*' ':(exclude)**/scratch_*'")   # agent repro scripts never ship
+_SCRATCH_EXCLUDES = "':(exclude)scratch_*' ':(exclude)**/scratch_*'"   # agent repro scripts never ship
+_TEST_EXCLUDES = "':(exclude)tests/**' ':(exclude)**/test_*.py' ':(exclude)**/*_test.py' " + _SCRATCH_EXCLUDES
 
 
 _MON = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
@@ -66,7 +66,8 @@ class RepoEnv:
 
     def diff(self, exclude_tests: bool = True) -> str:
         # Written to a file and read back: exec output is truncated, patches must not be.
-        spec = f". {_TEST_EXCLUDES}" if exclude_tests else "."
+        # exclude_tests=False keeps the agent's tests (feature work ships them) but never scratch files.
+        spec = f". {_TEST_EXCLUDES if exclude_tests else _SCRATCH_EXCLUDES}"
         r = self.run(f"git add -A && git diff --cached {self.baseline} -- {spec} > {_DIFF_FILE}")
         if r.returncode != 0:
             raise RuntimeError(f"git diff failed: {r.output}")

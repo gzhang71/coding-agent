@@ -162,7 +162,7 @@ python -m pytest -q                     # 460 tests, offline (no API calls)
 
 ```bash
 repo-fix fix --repo ../some-repo --issue-file issue.md --test-cmd "python -m pytest -q" [--apply]
-repo-fix serve        # web UI: repo URL (+ optional bug description) -> fixes -> one PR per fix
+repo-fix serve        # web UI: repo URL (+ bug description or Linear/Jira ticket) -> fixes or a feature -> PRs
 ```
 
 For `serve`:
@@ -173,7 +173,7 @@ For `serve`:
    sandbox image), a baseline of existing violations, and written rules. Your own rules (Advanced →
    "Your rules for this repo") are saved per repo and take precedence. The profile is cached until
    the repo's config files change.
-4. **Find bugs:** if you describe a bug, it fixes only that one. Otherwise:
+4. **Find bugs:** if you describe a bug or paste a Linear/Jira ticket, it fixes only that one. Otherwise:
    * failing tests are grouped into bugs (and, optionally, issues labeled `bug` are added);
    * an **analysis agent** reads the code for bugs the tests miss, and a **reviewer agent** checks
      each finding, reproducing it when it can, and rates it high or low confidence;
@@ -185,6 +185,17 @@ For `serve`:
    one cleanup try, and if they remain the fix gets no automatic PR.
 6. **Open PRs:** it opens a PR per fix after you review it, or automatically for verified fixes.
    If your token can't push to the repo, it pushes to a fork.
+
+**Build a feature** (the "Build a feature" tab): paste a Linear or Jira ticket, describe the feature,
+or both. The ticket's title, description and last five comments become the request (your text is
+added as notes). The agent implements it in the sandbox and writes tests, and unlike a bug fix its
+patch keeps those tests. The suite runs again: the change is **implemented** when nothing that
+passed before breaks and its new tests pass, **unverified** when it adds no tests, and **failed**
+when one of its own tests fails. The agent wrote those tests, so review them with the diff. The PR
+title and branch carry the ticket key (`ENG-123: ...`, `repo-fix/ENG-123-...`) so Linear and Jira
+link them. Connect a tracker in `.env`: `LINEAR_API_KEY`, or `JIRA_BASE_URL` + `JIRA_API_TOKEN`
+(+ `JIRA_EMAIL` for Jira Cloud); see `.env.example`. A bare key like `ENG-123` works when only one
+tracker is connected. Jira credentials are only sent to `JIRA_BASE_URL`.
 
 **Review PRs** (`/reviews` on the same server): paste a GitHub PR URL. It checks CI, runs the tests
 and the repo's checks base vs PR, and a reviewer agent writes a review in your voice (learned from

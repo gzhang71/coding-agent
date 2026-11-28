@@ -95,9 +95,9 @@ img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px
   <h2>One local server (<code>repo-fix serve</code>), two apps, plus a CLI</h2>
   <div class="grid g2" style="grid-template-columns: 1.15fr 1fr">
     <div class="card fix">
-      <h3><span class="tag t-fix">Fix bugs</span> &nbsp;<code>/</code></h3>
+      <h3><span class="tag t-fix">Coding Agent</span> &nbsp;<code>/</code></h3>
       <table>
-        <tr><td><code>POST /api/jobs</code></td><td>repo URL or path, optional bug description, model, sources, auto-PR</td></tr>
+        <tr><td><code>POST /api/jobs</code></td><td>repo URL or path; fix bugs, or build a feature from a Linear/Jira ticket</td></tr>
         <tr><td><code>GET /api/jobs/&lt;id&gt;</code></td><td>state, bugs, fixes, conventions, live events</td></tr>
         <tr><td><code>…/bugs/&lt;b&gt;/pr</code></td><td>open the PR for one fix (or <code>/prs</code> for all verified)</td></tr>
         <tr><td><code>…/bugs/&lt;b&gt;/approve</code></td><td>fix a low-confidence finding; <code>/dismiss</code> drops it</td></tr>
