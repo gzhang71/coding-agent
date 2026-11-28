@@ -5,7 +5,8 @@ Pipeline (one Review):
   cloning     clone, fetch the PR head and base; worktrees for the head (repo/) and merge base (base/);
               recent history of the changed files; for a re-review, the diff since the last review
   setup       sandbox image with the repo's dependencies (docker; cached per dependency set)
-  profiling   the repo's conventions profile, shared with fix runs (profile.py)
+  profiling   the registered repo's profile and memory, shared with fix runs (repos.py); an
+              unregistered repo is registered (profiled once) here
   checking    CI from GitHub; tests on base vs head (new failures) with coverage of the added lines;
               conventions checks on the changed files, base vs head (new violations)
   reviewing   one reviewer agent per pass (general, or correctness / tests / security); comments are
@@ -49,7 +50,8 @@ from .analysis import _Prompt, _read_json, _text
 from .feedback import FeedbackStore, changes, dropped_block, snapshot
 from .forge import ForgeError, git, parse_pr_url
 from .jobs import DEFAULT_TEST_CMD, Cancelled, JobRunner, pytest_cmd, run_suite
-from .profile import changed_files, conventions_text, gate
+from .profile import changed_files, gate
+from .repos import RepoRegistry, memory_text
 from .voice import VoiceStore, clean_samples, tells, voice_block
 
 REVIEW_FILE, VOICE_FILE, VERIFY_FILE = "scratch_pr_review.json", "scratch_voice.json", "scratch_verify.json"
@@ -435,11 +437,14 @@ def review_body(r: Review) -> tuple[str, list[dict]]:
 # ---- runner -----------------------------------------------------------------------------------
 class ReviewRunner(JobRunner):
     """Reuses JobRunner's sandbox, image cache, conventions profile, logging and cancel plumbing."""
-    def __init__(self, store: ReviewStore, backend: str = "docker", *, profiles=None, voice: VoiceStore | None = None,
-                 feedback: FeedbackStore | None = None, **kw):
+    def __init__(self, store: ReviewStore, backend: str = "docker", *, profiles=None, repos=None,
+                 voice: VoiceStore | None = None, feedback: FeedbackStore | None = None, **kw):
         super().__init__(store, backend, **kw)
         if profiles is not None:
             self.profiles = profiles       # shared with fix runs
+            self.repos = repos or RepoRegistry(store.root / "repos", profiles)
+        if repos is not None:
+            self.repos = repos             # registered repos and their memory, shared with fix runs
         self.voice = voice or VoiceStore(store.root / "voice.json")
         self.feedback = feedback or FeedbackStore(store.root / "feedback.json")
         self.watcher = None                # set by serve() (watch.Watcher)
@@ -652,7 +657,8 @@ class ReviewRunner(JobRunner):
             self._stage(r, "setup", "installing dependencies into a sandbox image (network on, one time)")
             self._env_image(r, repo)
         if cfg.profile:
-            self._stage(r, "profiling", "loading the repo's conventions")
+            self._stage(r, "profiling", "loading the repo's profile and memory" if self.repos.ready(r.repo["slug"])
+                        else "registering the repo: profiling it once")
             self._profile(r, repo)
         if cfg.run_tests and self.backend == "docker":
             self._install_tools(r, repo, ["coverage>=7.4"])
@@ -827,9 +833,9 @@ class ReviewRunner(JobRunner):
             parts.append("Recent history of the changed files:\n" + "\n".join(
                 f"{f}:\n" + "\n".join(f"  {ln}" for ln in lines) for f, lines in r.context["history"].items()))
         parts.append("What the automated checks found:\n" + "\n".join(f"- {f}" for f in facts))
-        conv = conventions_text(r.profile)
-        if conv:
-            parts.append(conv)
+        mem = memory_text(r.profile, self.repos.notes(r.repo["slug"])) if r.profile else ""
+        if mem:
+            parts.append(mem)
         dropped = dropped_block(self.feedback.repo(r.repo["slug"])["dropped"])
         if dropped:
             parts.append(dropped)
@@ -852,10 +858,11 @@ class ReviewRunner(JobRunner):
         for name in cfg.passes:
             prompt = REVIEW_PROMPT + (f"\n\n{PASSES[name]}" if PASSES[name] else "") + "\n\n" + voice_block(self.voice.get())
             with self._env(r) as env:
-                run_agent(self.policy_factory(cfg.model), env, task, None, max(cfg.max_steps, 30),
-                          on_step=self._step_logger(r, label=f"{name} step" if len(cfg.passes) > 1 else "review step"),
-                          options=_Prompt(prompt=prompt, step_notice=5))
+                res = run_agent(self.policy_factory(cfg.model), env, task, None, max(cfg.max_steps, 30),
+                                on_step=self._step_logger(r, label=f"{name} step" if len(cfg.passes) > 1 else "review step"),
+                                options=_Prompt(prompt=prompt, step_notice=5))
                 raw = _read_json(env, REVIEW_FILE)
+            self._save_trajectory(r, name, prompt, task, res.trajectory)
             if isinstance(raw, dict):
                 results.append(self._parse(raw, valid, name))
             else:
@@ -872,6 +879,15 @@ class ReviewRunner(JobRunner):
         counts = [f"{n} {s}" for s in SEVERITIES if (n := sum(c["severity"] == s for c in r.comments))]
         self._log(r, f"reviewer: {len(r.comments)} comment(s) ({', '.join(counts) or 'none'}), risk {r.risk['level']}"
                      + (f"; {len(r.delta['addressed'])} earlier point(s) addressed" if r.delta.get("earlier") else ""))
+
+    def _save_trajectory(self, r: Review, name: str, system: str, task: str, steps) -> None:
+        """The reviewer's episode, for RL (pipeline/rl_review.py): what it was told and what it did."""
+        try:
+            (self.store.dir(r) / f"trajectory-{name}.json").write_text(json.dumps(
+                {"pass": name, "model": r.config.model, "system": system, "task": task,
+                 "steps": [asdict(st) for st in steps]}))
+        except (OSError, TypeError) as e:
+            self._log(r, f"couldn't save the reviewer's trajectory: {e}")
 
     @staticmethod
     def _parse(raw: dict, valid: dict[str, set[int]], name: str) -> dict:

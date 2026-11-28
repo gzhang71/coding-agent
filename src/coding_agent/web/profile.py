@@ -1,11 +1,13 @@
-"""Per-repo conventions profile: the repo's own lint / format / type checks plus written rules.
+"""Per-repo profile: the repo's own lint / format / type checks, written rules, and a map of the repo.
 
-Built once per repo by a profile agent and cached until the repo's config files change:
+Built once, when the repo is registered (repos.py), by a profile agent. Runs and reviews reuse it;
+if the repo's config files change later, the registry flags it and the user can refresh it.
 
     agent     reads tool configs, CI workflows and contributing docs, writes scratch_profile.json:
               {"checks": [{"name", "kind", "command", "extensions", "source"}],   command has {files}
                "install": ["ruff==0.6.9", ...],   tools the checks need (pip specs, pinned)
                "rules": ["...", ...],             conventions no tool checks
+               "map": {"overview", "layout": [{"path", "what"}], "testing"},   orientation for agents
                "sources": ["pyproject.toml", ...]}
     install   the runner adds the tools to the job's environment image (the sandbox is offline)
     baseline  every check runs on the whole repo: commands that don't run are dropped; the rest
@@ -30,9 +32,9 @@ from ..env import RepoEnv
 from .analysis import _Prompt, _read_json, _text
 
 PROFILE_FILE = "scratch_profile.json"
-PROFILE_VERSION = 1            # bump to invalidate cached profiles when the format or prompt changes
+PROFILE_VERSION = 2            # bump to invalidate cached profiles when the format or prompt changes
 KINDS = ("lint", "format", "types")
-MAX_CHECKS, MAX_RULES, MAX_INSTALL = 6, 20, 10
+MAX_CHECKS, MAX_RULES, MAX_INSTALL, MAX_LAYOUT = 6, 20, 10, 15
 _LOG = ".git/repofix-checks.log"
 _PIP_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*(\[[A-Za-z0-9_,\-]+\])?([=<>!~]=?[A-Za-z0-9_.*+\-]+)?$")
 _BROKEN = re.compile(r"command not found|No module named|unrecognized arguments|unknown option|"
@@ -46,8 +48,9 @@ CONFIG_FILES = ("pyproject.toml", "setup.cfg", "tox.ini", ".flake8", ".pylintrc"
                 "AGENTS.md", "CLAUDE.md")
 CONFIG_GLOBS = (".github/workflows/*.yml", ".github/workflows/*.yaml")
 
-PROFILE_PROMPT = """You set up a profile of a repository's coding conventions, which a bug-fixing agent
-will follow when it changes this repo. Work only from what the repo itself enforces or documents.
+PROFILE_PROMPT = """You set up a profile of a repository: its coding conventions and a short map of how it
+is organized. A coding agent (fixing bugs and adding features) and a code review agent will both read
+it before they work on this repo. Work only from what the repo itself enforces, documents or shows.
 
 Look at: tool configs (pyproject.toml [tool.ruff], [tool.black], [tool.isort], [tool.mypy]; setup.cfg;
 tox.ini; .flake8; ruff.toml; mypy.ini; .pre-commit-config.yaml), CI workflows (.github/workflows: what CI
@@ -61,6 +64,9 @@ Then write `scratch_profile.json` at the repo root and call `submit`:
                "source": "<file that enforces it>"}],
    "install": ["ruff==0.6.9"],
    "rules": ["<a convention no tool checks, e.g. 'Public functions have NumPy-style docstrings'>"],
+   "map": {"overview": "<2-4 sentences: what the project does and how the code is organized>",
+           "layout": [{"path": "<directory or file>", "what": "<what lives there>"}],
+           "testing": "<how the tests are organized and run; fixtures or helpers worth knowing>"},
    "sources": ["<files you based this on>"]}
 
 Rules for checks:
@@ -72,6 +78,8 @@ Rules for checks:
   (pre-commit `rev`, CI, or dev requirements); leave out tools that `<tool> --version` shows are
   already installed. The sandbox has no network, so do not try to install anything yourself.
 - `rules`: at most 20 short, concrete conventions, only ones the repo states or clearly follows.
+- `map`: orientation, not documentation. At most 15 `layout` entries for the places a change is
+  most likely to touch. Read the README and list the tree to write it.
 - Do not modify any file except scratch_profile.json. Write the file before you run out of steps.
 
 Before each tool call, write one or two sentences on what you are checking and why."""
@@ -139,12 +147,17 @@ def normalize(raw: Any) -> tuple[dict, list[str]]:
             dropped.append(f"install {spec!r}: not a plain pip requirement")
     rules = [_text(r, 300) for r in raw.get("rules") or [] if _text(r, 300)]
     sources = [_text(s, 200) for s in raw.get("sources") or [] if _text(s, 200)]
+    m = raw.get("map") if isinstance(raw.get("map"), dict) else {}
+    layout = [{"path": _text(x.get("path"), 200), "what": _text(x.get("what"), 300)}
+              for x in m.get("layout") or [] if isinstance(x, dict) and _text(x.get("path"), 200)]
+    repo_map = {"overview": _text(m.get("overview"), 1500), "layout": layout[:MAX_LAYOUT],
+                "testing": _text(m.get("testing"), 800)}
     return ({"checks": checks[:MAX_CHECKS], "install": install[:MAX_INSTALL], "rules": rules[:MAX_RULES],
-             "sources": sources[:30]}, dropped)
+             "map": repo_map, "sources": sources[:30]}, dropped)
 
 
 def build_profile(policy, env: RepoEnv, max_steps: int, on_step: Callable | None = None) -> tuple[dict, list[str]]:
-    run_agent(policy, env, "Build the conventions profile for this repository.", None, max_steps,
+    run_agent(policy, env, "Build the profile for this repository.", None, max_steps,
               on_step=on_step, options=_Prompt(prompt=PROFILE_PROMPT, step_notice=5))
     return normalize(_read_json(env, PROFILE_FILE))
 

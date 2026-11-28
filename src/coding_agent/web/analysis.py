@@ -92,13 +92,16 @@ def _text(v: Any, cap: int) -> str:
 
 
 def find_bugs(policy, env: RepoEnv, *, test_cmd: str, known_failing: list[str], max_findings: int,
-              max_steps: int, on_step: OnStep | None = None) -> list[dict]:
-    """Run the analyst. Returns at most `max_findings` well-formed findings ([] if it wrote none)."""
+              max_steps: int, on_step: OnStep | None = None, context: str = "") -> list[dict]:
+    """Run the analyst. Returns at most `max_findings` well-formed findings ([] if it wrote none).
+    `context` is the repo's memory (repos.memory_text): its map, conventions and earlier notes."""
     task = (f"Audit this repository for bugs. Report at most {max_findings}, most important first.\n\n"
             f"Run the test suite with: `{test_cmd}`")
     if known_failing:
         task += ("\n\nThese tests already fail and are handled separately; don't report them:\n"
                  + "\n".join(f"  - {t}" for t in known_failing[:50]))
+    if context:
+        task += "\n\n" + context
     run_agent(policy, env, task, None, max_steps, on_step=on_step,
               options=_Prompt(prompt=ANALYST_PROMPT, step_notice=5))
     raw = _read_json(env, FINDINGS_FILE)

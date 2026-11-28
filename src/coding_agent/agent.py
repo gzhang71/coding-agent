@@ -104,6 +104,18 @@ class SubmitGate:
         return None
 
 
+FEATURE_INSTRUCTIONS = (
+    "Implement this in the repository. Read the surrounding code first and follow its structure, naming "
+    "and style. Add tests that cover the new behavior next to the existing tests, and run the full test "
+    "suite before you submit: every test that passed before must still pass. Do not modify, skip or delete "
+    "existing tests unless the request changes the behavior they check.")
+
+
+def feature_task(request: str) -> str:
+    """The coding agent's task for a feature (web jobs and RL episodes use the same wording)."""
+    return f"{request}\n\n{FEATURE_INSTRUCTIONS}"
+
+
 def build_task(problem_statement: str, test_cmd: str | None = None) -> str:
     task = f"<issue>\n{problem_statement.strip()}\n</issue>"
     if test_cmd:

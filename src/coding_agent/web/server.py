@@ -41,6 +41,12 @@ API
   GET  /api/voice                          your review voice (samples, stats, notes)
   POST /api/voice           {notes?, samples?}   edit it
   POST /api/voice/refresh                  re-learn it from your recent GitHub PR comments
+  Repositories (page at /repos; see repos.py): profiled once at registration, one shared memory
+  GET  /api/repos                          registered repos: status, profile summary, note count
+  POST /api/repos           {repo_url, model?, setup_cmd?}   register a repo (returns the run doing it)
+  GET  /api/repos/<id>                     record, full profile (checks, rules, map) and memory notes
+  POST /api/repos/<id>/refresh             profile the repo again (e.g. after its config files changed)
+  POST /api/repos/<id>/notes/<n>/delete    drop a wrong note from the repo's memory
   GET  /api/profiles/<owner/repo>          a repo's conventions profile (checks, rules, your rules)
   POST /api/profiles/<owner/repo>/rules    {rules: "one per line"} replace your rules for the repo
 """
@@ -48,6 +54,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import asdict
 import re
 import sys
 from http import HTTPStatus
@@ -59,6 +66,7 @@ from .forge import ForgeError, github_token
 from .jobs import DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
 from .profile import parse_user_rules
 from .review import ReviewConfig, ReviewRunner, ReviewStore
+from .repos import repo_id
 from .tickets import configured as tickets_configured
 
 STATIC = Path(__file__).parent / "static"
@@ -106,6 +114,18 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
             bug = next((b for b in job.bugs if b.id == bug_id), None) if bug_id else None
             return job, bug
 
+        def _repo(self, rid: str):
+            return next((r for r in runner.repos.list() if repo_id(r.slug) == rid), None)
+
+        def _repo_summary(self, rec) -> dict:
+            prof = runner.profiles.get(rec.slug) or {}
+            job = store.get(rec.job_id) if rec.job_id else None
+            return {"id": repo_id(rec.slug), **asdict(rec), "n_checks": len(prof.get("checks", [])),
+                    "n_rules": len(prof.get("rules", [])) + len(prof.get("user_rules", [])),
+                    "has_map": bool((prof.get("map") or {}).get("overview")),
+                    "n_notes": len(runner.repos.notes(rec.slug)),
+                    "job_status": job.status if job else None}
+
         def _same_origin(self) -> bool:
             # Block cross-site form posts / fetches from other pages (CSRF): browsers send Origin.
             origin = self.headers.get("Origin")
@@ -121,6 +141,17 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                 return self._send(200, (STATIC / "app.css").read_bytes(), "text/css; charset=utf-8")
             if path in ("/reviews", "/reviews.html"):
                 return self._send(200, (STATIC / "reviews.html").read_bytes(), "text/html; charset=utf-8")
+            if path in ("/repos", "/repos.html"):
+                return self._send(200, (STATIC / "repos.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/api/repos":
+                return self._json([self._repo_summary(rec) for rec in runner.repos.list()])
+            m = re.fullmatch(r"/api/repos/([\w.\-]+)", path)
+            if m:
+                rec = self._repo(m.group(1))
+                if rec is None:
+                    return self._err(404, "no such repo")
+                return self._json({**self._repo_summary(rec), "profile": runner.profiles.get(rec.slug) or {},
+                                   "notes": runner.repos.notes(rec.slug)})
             if path == "/api/reviews":
                 return self._json([r.to_dict(full=False) for r in reviews.store.list()])
             if path == "/api/voice":
@@ -247,6 +278,36 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                 except (ValueError, TypeError) as e:
                     return self._err(400, str(e))
                 return self._json(job.to_dict(), 201)
+            if path == "/api/repos":
+                if not body.get("repo_url"):
+                    return self._err(400, "repo_url is required")
+                try:
+                    job = runner.register(str(body["repo_url"]).strip(), body.get("model"), body.get("setup_cmd"))
+                except (ValueError, TypeError) as e:
+                    return self._err(400, str(e))
+                return self._json({"job": job.id, "id": repo_id(job.repo["slug"])}, 201)
+            m = re.fullmatch(r"/api/repos/([\w.\-]+)/refresh", path)
+            if m:
+                rec = self._repo(m.group(1))
+                if rec is None:
+                    return self._err(404, "no such repo")
+                if not rec.url:
+                    return self._err(400, "this repo's URL isn't known; register it again from the URL")
+                try:
+                    job = runner.register(rec.url, body.get("model"))
+                except (ValueError, TypeError) as e:
+                    return self._err(400, str(e))
+                return self._json({"job": job.id, "id": m.group(1)}, 201)
+            m = re.fullmatch(r"/api/repos/([\w.\-]+)/notes/(\d+)/delete", path)
+            if m:
+                rec = self._repo(m.group(1))
+                if rec is None:
+                    return self._err(404, "no such repo")
+                try:
+                    runner.repos.delete_note(rec.slug, int(m.group(2)))
+                except ValueError as e:
+                    return self._err(400, str(e))
+                return self._json({"notes": runner.repos.notes(rec.slug)})
             m = re.fullmatch(r"/api/profiles/([\w.\-/]+)/rules", path)
             if m:
                 text = str(body.get("rules") or "")
@@ -315,7 +376,8 @@ def serve(host: str = "127.0.0.1", port: int = 8765, jobs_dir: str = "runs/web",
           runner: JobRunner | None = None, reviews: ReviewRunner | None = None) -> ThreadingHTTPServer:
     runner = runner or JobRunner(JobStore(Path(jobs_dir)), backend=backend)
     if reviews is None:
-        reviews = ReviewRunner(ReviewStore(runner.store.root / "reviews"), backend=runner.backend, profiles=runner.profiles)
+        reviews = ReviewRunner(ReviewStore(runner.store.root / "reviews"), backend=runner.backend,
+                               profiles=runner.profiles, repos=runner.repos)
     if getattr(reviews, "watcher", None) is None:
         from .watch import Watcher
         reviews.watcher = Watcher(reviews, reviews.store.root / "watch.json")

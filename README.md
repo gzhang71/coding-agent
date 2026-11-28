@@ -168,11 +168,20 @@ repo-fix serve        # web UI: repo URL (+ bug description or Linear/Jira ticke
 For `serve`:
 1. **Clone:** it uses your `gh` login (or `GITHUB_TOKEN`).
 2. **Environment:** it installs dependencies once, with network access, into a sandbox image.
-3. **Learn conventions:** a profile agent reads the repo's lint, format and type-check configs, CI
-   workflows and contributing docs. It records the checks (tools pinned and installed into the
-   sandbox image), a baseline of existing violations, and written rules. Your own rules (Advanced →
-   "Your rules for this repo") are saved per repo and take precedence. The profile is cached until
-   the repo's config files change.
+3. **Register the repo (once) and load its memory:** the first time a repo is used (or when you
+   register it on the **Repositories** page, `/repos`), a profile agent reads its lint, format and
+   type-check configs, CI workflows, contributing docs and README. It records the checks (tools
+   pinned and installed into the sandbox image), a baseline of existing violations, written rules
+   and a **map of the repo** (overview, where things live, how tests are organized). That happens
+   once: later runs and reviews load it. If the repo's config files change, the repo is flagged and
+   you choose **Refresh profile**. Your own rules (Advanced → "Your rules for this repo") are saved
+   per repo and take precedence.
+
+   The profile plus **notes** from finished runs make up the repo's **memory**, which goes into
+   every agent's task. Bug fixes and features read and add to the same notes (what a change
+   touched, what broke, what the review agent flagged); dismissed findings are remembered so the
+   analysis agent doesn't report them again; the PR review agent reads the memory too. The
+   Repositories page shows the map, conventions and notes, and you can delete a note that's wrong.
 4. **Find bugs:** if you describe a bug or paste a Linear/Jira ticket, it fixes only that one. Otherwise:
    * failing tests are grouped into bugs (and, optionally, issues labeled `bug` are added);
    * an **analysis agent** reads the code for bugs the tests miss, and a **reviewer agent** checks
@@ -313,6 +322,20 @@ The stages, in order:
       looser upward (`--clip-low 0.2 --clip-high 0.28`), so rare good tokens can grow, and the loss
       is averaged per token (`--loss-agg token`), so long episodes aren't diluted. Two passes over
       each batch, plus a KL penalty to the reference.
+    - **Features in the same batch** (`student-train --features F.jsonl`): one coding-agent policy
+      learns bug fixing and feature work. `repo-fix feature-instances REPO --out F.jsonl` mines a
+      repo's merged changes that add code and tests: the ticket the commit names (or its message)
+      is the task, the change's tests are the hidden tests, and only changes with a test that fails
+      before and passes after are kept. Feature episodes get the web app's feature wording and the
+      repo's memory (`--memory runs/web`), and +0.1 when the agent's own new test fails without its
+      change.
+15. **`rl-review-rollouts`, then `train-review-rl`** (`student-train --review-cases C.jsonl
+    [--review-outcomes runs/web/reviews]`): RL for the PR review agent, in its own adapter
+    (`lora_review`, deployed as its own model and picked as `student:<name>`). Each seeded PR is
+    reviewed 4 times end to end; reward: catch the planted bug +1, approve a buggy PR −2, approve a
+    clean PR +0.5, −0.2 per blocking/suggestion comment on a clean PR (up to 3) and −0.3 more per
+    blocking one, −0.1 per bug claim the verifier couldn't show. Real posted reviews add a smaller,
+    off-policy term: comments resolved +1, replied to +½, left open −½, centred and weighted 0.3.
 
 **Difficulty weighting** (`repo-fix difficulty-weights`, no model calls). Training effort goes
 where the student's pass rate p is low, not by which model solved an instance:
@@ -366,7 +389,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 |---|---|
 | Clean and split | `audit` (validation, flakiness, dedup incl. semantic, leakage, secrets/PII), `split`, `eval-set` |
 | Training data | `distill`, `mix`, `sft-mix`, `aux-tasks`, `prefs`, `augment`, `onpolicy-distill`, `difficulty-weights` |
-| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts` |
+| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts` |
 | Retrieval | `retrieval-index`, `retrieve` (hybrid TF-IDF + embeddings) |
 | Training | `distill-signal`, `token-distill`, `export-chat-ft`, `fireworks-deploy`, `student-train` |
 

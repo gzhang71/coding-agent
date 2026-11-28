@@ -455,8 +455,8 @@ def test_profile_is_cached_per_repo_with_user_rules(tmp_path):
     LintPolicy.tasks = []
     second = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
     _wait(second)
-    assert any("using the saved conventions profile" in e["msg"] for e in second.events)
-    assert not any(t.startswith("Build the conventions profile") for t in LintPolicy.tasks)   # no agent rerun
+    assert any("using the repo's profile and memory from registration" in e["msg"] for e in second.events)
+    assert not any("Build the profile" in t for t in LintPolicy.tasks)   # profiled once, at registration
     assert second.profile["user_rules"] == ["Use type hints"]
     assert [c["name"] for c in second.profile["checks"]] == ["todo-lint"]
 

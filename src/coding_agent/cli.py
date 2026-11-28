@@ -30,7 +30,7 @@ from .sft import export_sft
 
 PIPELINE_MODULES = ["audit", "split", "distill", "sft_data", "aux_tasks", "preferences",
                     "verifier", "rl", "retrieval", "augment", "onpolicy", "training",
-                    "difficulty", "teacher_signal", "retention"]
+                    "difficulty", "teacher_signal", "retention", "feature_data", "rl_review"]
 
 
 def _policy(model: str):

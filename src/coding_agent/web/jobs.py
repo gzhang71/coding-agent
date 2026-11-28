@@ -29,11 +29,13 @@ two checks make them stronger evidence:
 For a ticket job, opening the PR also comments on the ticket with the PR link and the result and
 moves the ticket to its review state (`ticket_update`, on by default; tickets.report).
 
-Conventions (`profile`, on by default): after setup, a profile agent records the repo's own lint /
-format / type checks and written rules (see profile.py; cached per repo until its configs change).
-They go into every fixing agent's task, and a gate runs the checks on the files a fix changes,
-before and after the patch: a fix that adds violations gets one retry with the errors, and if
-they remain it gets no automatic PR.
+Registered repos and memory (`profile`, on by default; repos.py): a repo is profiled once, when
+it is registered: on the Repositories page (a run with `kind="register"`), or automatically by the
+first run or review on it. The profile (checks, written rules, a map of the repo) and the notes
+earlier runs left make up the repo's memory, which goes into every agent's task: bug fixes and
+features read and add to the same notes, and the review agents read them. A gate runs the repo's
+checks on the files a change touches, before and after: a change that adds violations gets one
+retry with the errors, and if they remain it gets no automatic PR.
 
 The suite always runs first, as the baseline that "breaks no test" is measured against. Each bug
 is fixed independently from the base commit, so every PR applies on its own. PRs are opened on
@@ -57,13 +59,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ..agent import run_agent
-from ..env import RepoEnv
+from ..agent import feature_task, run_agent
+from ..env import RepoEnv, is_test_path, split_patch  # noqa: F401 - re-exported for callers and tests
 from ..pipeline.parallel import pmap
 from .analysis import bug_report, find_bugs, review_bug
-from .profile import (ProfileStore, baseline, build_profile, changed_files, config_fingerprint, conventions_text,
+from .profile import (ProfileStore, baseline, build_profile, changed_files, config_fingerprint,
                       gate, install_script, lint_feedback, parse_user_rules)
 from .forge import ForgeError, LocalForge, RepoRef, git, make_forge, parse_repo_url
+from .repos import RepoRegistry, dismissed_note, memory_text, notes_for_bug
 from .tickets import Ticket, TicketError, fetch as fetch_ticket, parse_ref as parse_ticket_ref, report as report_ticket
 
 DEFAULT_TEST_CMD = "python -m pytest -q -p no:cacheprovider"
@@ -169,7 +172,7 @@ class JobConfig:
     analyze: bool = True                 # no description: analyst + reviewer agents look for more bugs
     profile: bool = True                 # learn the repo's lint/format/type checks and gate fixes on them
     user_rules: str | None = None        # one rule per line; saved for the repo, beats its own conventions
-    kind: str = "bugs"                   # "bugs" | "feature"
+    kind: str = "bugs"                   # "bugs" | "feature" | "register" (clone, set up, profile; nothing else)
     ticket: str | None = None            # Linear / Jira issue URL or key (tickets.py)
     feature_description: str | None = None   # kind="feature": what to build (or notes on top of the ticket)
     review: bool = True                  # kind="feature": a review agent checks the change before the PR
@@ -193,7 +196,7 @@ class JobConfig:
                 setattr(cfg, name, v)
         if cfg.ticket is not None:
             cfg.ticket = str(cfg.ticket).strip() or None
-        if cfg.kind not in ("bugs", "feature"):
+        if cfg.kind not in ("bugs", "feature", "register"):
             raise ValueError(f"unknown kind {cfg.kind!r}: use 'bugs' or 'feature'")
         if cfg.kind == "feature":
             if not (cfg.ticket or cfg.feature_description):
@@ -385,11 +388,21 @@ class JobRunner:
         self.pr_pool = ThreadPoolExecutor(2, thread_name_prefix="pr")   # PR clicks don't wait behind jobs
         self.approve_pool = ThreadPoolExecutor(2, thread_name_prefix="approved")
         self.profiles = ProfileStore(store.root / "profiles")
+        self.repos = RepoRegistry(store.root / "repos", self.profiles)
         self._cancel: dict[str, threading.Event] = {}
         self._repo_locks: dict[str, threading.Lock] = {}
         self._forges: dict[str, LocalForge] = {}
 
     # -- public -------------------------------------------------------------------------------
+    def register(self, repo_url: str, model: str | None = None, setup_cmd: str | None = None) -> Job:
+        """Register (or refresh) a repo: clone, sandbox image, profile once. Returns the run doing it."""
+        ref = parse_repo_url(repo_url)
+        rec = self.repos.get(ref.slug)
+        if rec and rec.status == "registering":
+            raise ValueError(f"{ref.slug} is already being registered")
+        return self.submit(JobConfig(repo_url=repo_url, kind="register", setup_cmd=setup_cmd,
+                                     **({"model": model} if model else {})))
+
     def submit(self, cfg: JobConfig) -> Job:
         ref = parse_repo_url(cfg.repo_url)   # raises ValueError for junk before a job exists
         if cfg.ticket:
@@ -445,6 +458,7 @@ class JobRunner:
             raise ValueError("this bug is not waiting for review")
         bug.status = "dismissed"
         self._log(job, "dismissed by you", bug)
+        self.repos.add_notes(job.repo["slug"], [dismissed_note(bug, job.id)])
         self.store.save(job)
 
     def open_pr(self, job: Job, bug: Bug, wait: bool = False) -> None:
@@ -519,11 +533,20 @@ class JobRunner:
                 self._stage(job, "setup", "installing dependencies into a sandbox image (network on, one time)")
                 self._env_image(job, repo)
 
-            if cfg.profile:
-                self._stage(job, "profiling", "learning the repo's lint, format and type checks")
+            if cfg.profile or cfg.kind == "register":
+                self._stage(job, "profiling", "loading the repo's profile and memory" if cfg.kind != "register"
+                            and self.repos.ready(job.repo["slug"]) else "profiling the repo (once, at registration)")
                 self._profile(job, repo)
             elif cfg.user_rules:
                 job.profile = {"user_rules": parse_user_rules(cfg.user_rules)}
+            if cfg.kind == "register":
+                job.status, job.finished = "done", time.time()
+                ok = self.repos.ready(job.repo["slug"])
+                self._log(job, "registered: runs and reviews on this repo now reuse its profile and memory" if ok
+                          else "registration failed: see the error above")
+                if not ok:
+                    job.status, job.error = "failed", (job.profile or {}).get("error", "profile failed")
+                return
 
             self._stage(job, "discovering", "running the test suite for a regression baseline"
                         if cfg.single_task else "running the test suite to find failing tests")
@@ -615,45 +638,75 @@ class JobRunner:
         return bugs
 
     # -- conventions ----------------------------------------------------------------------------
-    def _profile(self, job: Job, repo: Path) -> None:
+    def _memory(self, job) -> str:
+        """The repo's memory for an agent's task: its map, conventions and earlier runs' notes."""
+        if not job.config.profile and not job.profile:
+            return ""
+        return memory_text(job.profile, self.repos.notes(job.repo["slug"]))
+
+    def _profile(self, job, repo: Path) -> None:
+        """Load the registered repo's profile, or register the repo (profile it once) if it isn't yet.
+        `job` is a Job or a Review."""
         cfg, slug = job.config, job.repo["slug"]
-        cached = self.profiles.get(slug) or {}
-        user_rules = parse_user_rules(cfg.user_rules) if cfg.user_rules else cached.get("user_rules", [])
-        try:
-            fp = config_fingerprint(repo)
-            fresh = cached.get("fingerprint") != fp
-            if fresh:
-                with self._env(job) as env:
-                    prof, dropped = build_profile(self.policy_factory(cfg.model), env, max(cfg.max_steps, 40),
-                                                  on_step=self._step_logger(job, label="profile step"))
-                prof.update(fingerprint=fp, built_from=job.repo.get("base_sha"), built=time.time(), dropped=dropped)
+        user_rules = parse_user_rules(cfg.user_rules) if getattr(cfg, "user_rules", None) else None
+        fp = config_fingerprint(repo)
+        registering = getattr(cfg, "kind", "") == "register" or not self.repos.ready(slug)
+        if not registering:
+            prof = dict(self.profiles.get(slug) or {})
+            if user_rules is not None:
+                prof["user_rules"] = user_rules
+                self.profiles.put(slug, prof)
+            if self.repos.check_config(slug, fp):
+                self._log(job, "the repo's config files changed since it was registered; refresh it on the "
+                               "Repositories page to profile it again (using the saved profile for now)")
             else:
-                prof = cached
-                self._log(job, "using the saved conventions profile (the repo's config files haven't changed)")
+                self._log(job, "using the repo's profile and memory from registration")
             if prof.get("install"):
                 self._install_tools(job, repo, prof["install"])
-            if fresh:
-                with self._env(job) as env:
-                    prof["checks"], dropped = baseline(env, prof["checks"], min(cfg.test_timeout, 900))
-                prof["dropped"] += dropped
+            job.profile = prof
+            self._log_profile(job, prof)
+            return
+
+        rec = self.repos.get(slug)
+        self.repos.start(slug, job.repo.get("url", ""), bool(job.repo.get("is_github")), job.id)
+        self._log(job, "registering the repo: profiling it once; later runs and reviews reuse the profile"
+                  if rec is None or rec.status != "ready" else "refreshing the repo's profile")
+        cached = self.profiles.get(slug) or {}
+        try:
+            with self._env(job) as env:
+                prof, dropped = build_profile(self.policy_factory(cfg.model), env, max(cfg.max_steps, 40),
+                                              on_step=self._step_logger(job, label="profile step"))
+            prof.update(slug=slug, url=job.repo.get("url", ""), fingerprint=fp, built_from=job.repo.get("base_sha"),
+                        built=time.time(), dropped=dropped)
+            if prof.get("install"):
+                self._install_tools(job, repo, prof["install"])
+            with self._env(job) as env:
+                prof["checks"], dropped = baseline(env, prof["checks"], min(cfg.test_timeout, 900))
+            prof["dropped"] += dropped
         except Cancelled:
+            self.repos.finish(slug, None, "cancelled")
             raise
-        except Exception as e:  # noqa: BLE001 - conventions help; they must not sink the job
-            self._log(job, f"conventions profile failed ({type(e).__name__}: {e}); continuing without checks")
-            prof = {"checks": [], "rules": [], "error": f"{type(e).__name__}: {e}"}
-            fresh = False
-        prof["user_rules"] = user_rules
-        if "error" not in prof:
-            self.profiles.put(slug, prof)
-        elif cfg.user_rules:   # keep the saved profile; only the user's rules change
-            self.profiles.put(slug, {**cached, "user_rules": user_rules})
+        except Exception as e:  # noqa: BLE001 - the profile helps; it must not sink the run
+            err = f"{type(e).__name__}: {e}"
+            self._log(job, f"profile failed ({err}); continuing without checks")
+            self.repos.finish(slug, None, err)
+            job.profile = {"checks": [], "rules": [], "error": err,
+                           "user_rules": user_rules if user_rules is not None else cached.get("user_rules", [])}
+            return
+        prof["user_rules"] = user_rules if user_rules is not None else cached.get("user_rules", [])
+        self.profiles.put(slug, prof)
+        self.repos.finish(slug, prof)
         job.profile = prof
-        checks = ", ".join(f"{c['name']} ({'clean' if c['baseline']['status'] == 'clean' else str(c['baseline']['violations']) + ' existing'})"
-                           for c in prof.get("checks", []))
-        self._log(job, f"conventions: {len(prof.get('checks', []))} check(s){': ' + checks if checks else ''}; "
-                       f"{len(prof.get('rules', []))} rule(s); {len(user_rules)} rule(s) from you")
-        for d in prof.get("dropped", []) if fresh else []:
+        self._log_profile(job, prof)
+        for d in prof.get("dropped", []):
             self._log(job, f"dropped {d}")
+
+    def _log_profile(self, job, prof: dict) -> None:
+        checks = ", ".join(f"{c['name']} ({'clean' if c['baseline']['status'] == 'clean' else str(c['baseline']['violations']) + ' existing'})"
+                           for c in prof.get("checks", []) if c.get("baseline"))
+        self._log(job, f"conventions: {len(prof.get('checks', []))} check(s){': ' + checks if checks else ''}; "
+                       f"{len(prof.get('rules', []))} rule(s); {len(prof.get('user_rules', []))} rule(s) from you; "
+                       f"{len(self.repos.notes(job.repo['slug']))} note(s) in memory")
 
     def _env_image(self, job, repo: Path) -> None:
         """The job's sandbox image: reused from an earlier run with the same dependencies when cached."""
@@ -708,7 +761,7 @@ class JobRunner:
         with self._env(job) as env:
             findings = find_bugs(self.policy_factory(cfg.model), env, test_cmd=cfg.test_cmd,
                                  known_failing=job.baseline.get("failed", []), max_findings=cfg.max_bugs,
-                                 max_steps=max(cfg.max_steps, 60),
+                                 max_steps=max(cfg.max_steps, 60), context=self._memory(job),
                                  on_step=self._step_logger(job, label="analysis step"))
         self._log(job, f"analysis agent reported {len(findings)} possible bug(s)"
                        + ("; reviewing each" if findings else ""))
@@ -794,8 +847,8 @@ class JobRunner:
             self._log(job, f"agent started on: {bug.title}", bug)
             self.store.save(job)
 
-            conv = conventions_text(job.profile)
-            task = bug.problem_statement + (f"\n\n{conv}" if conv else "")
+            mem = self._memory(job)
+            task = bug.problem_statement + (f"\n\n{mem}" if mem else "")
             with self._env(job) as env:
                 res = run_agent(self.policy_factory(cfg.model), env, task, cfg.test_cmd,
                                 cfg.max_steps, on_step=self._step_logger(job, bug))
@@ -842,6 +895,9 @@ class JobRunner:
         except Exception as e:  # noqa: BLE001
             bug.status, bug.error = "failed", f"{type(e).__name__}: {e}"
             self._log(job, f"error: {bug.error}", bug)
+        else:
+            if job.config.profile:
+                self.repos.add_notes(job.repo["slug"], notes_for_bug(bug, job.id))
         finally:
             self.store.save(job)
 
@@ -929,7 +985,7 @@ class JobRunner:
         try:
             bug.code_review = review_change(lambda: self.policy_factory(cfg.model), lambda: self._env(job),
                                             bug.report or bug.problem_statement, bug.patch, facts,
-                                            conventions_text(job.profile), on_step=self._step_logger(job, bug, "review step"))
+                                            self._memory(job), on_step=self._step_logger(job, bug, "review step"))
             r = bug.code_review
             self._log(job, f"review agent: risk {r['risk']}, {len(r['comments'])} comment(s), {r['blocking']} blocking", bug)
         except Cancelled:
@@ -990,23 +1046,6 @@ class JobRunner:
 def blocks_auto_pr(review: dict) -> bool:
     """The pre-PR review agent's verdict (feature_review.py) rules out an automatic PR."""
     return bool(review) and (review.get("blocking", 0) > 0 or review.get("risk") == "high")
-
-
-def is_test_path(path: str) -> bool:
-    """Same files RepoEnv.diff leaves out of a bug fix: tests/**, test_*.py, *_test.py."""
-    name = path.rsplit("/", 1)[-1]
-    return path.startswith("tests/") or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
-
-
-def split_patch(patch: str) -> tuple[str, str]:
-    """A git diff -> (source part, test part), split by file."""
-    src, tests = [], []
-    for block in re.split(r"(?m)^(?=diff --git )", patch):
-        if not block.strip():
-            continue
-        m = re.match(r"diff --git a/(\S+) b/(\S+)", block)
-        (tests if m and is_test_path(m.group(2)) else src).append(block)
-    return "".join(src), "".join(tests)
 
 
 def as_ticket(d: dict) -> Ticket:
@@ -1078,11 +1117,7 @@ def _fix_task(report: str) -> str:
             f"can, and do not modify, skip or delete existing tests.")
 
 
-def _feature_task(request: str) -> str:
-    return (f"{request}\n\nImplement this in the repository. Read the surrounding code first and follow its "
-            f"structure, naming and style. Add tests that cover the new behavior next to the existing tests, "
-            f"and run the full test suite before you submit: every test that passed before must still pass. "
-            f"Do not modify, skip or delete existing tests unless the request changes the behavior they check.")
+_feature_task = feature_task
 
 
 def _pr_title(bug: Bug) -> str:

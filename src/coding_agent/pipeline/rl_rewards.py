@@ -8,6 +8,11 @@ can't edit or see the tests it is scored on):
 A resolved episode always outranks an unresolved one (max unresolved credit is partial_weight +
 repro_bonus < 1).
 
+Tests bonus (feature instances): the agent's own new test files run on its patched tree and on
+the base commit with only those test files applied. A test that passes with the change and fails
+without it shows the agent's tests check the feature (the web app's "implemented" bar). They
+never reach the grader either: RepoEnv.diff drops test files and the hidden tests go on last.
+
 Verifiable repro bonus: the student's own `scratch_*.py` scripts are run twice, against the
 untouched base commit and against its patched tree. One script that FAILS on the base (a real
 failure, not an import / syntax / name error) and PASSES on the patch is evidence it reproduced
@@ -110,3 +115,35 @@ def repro_check(patched_rc: dict[str, int], base: dict[str, tuple[int, str]]) ->
         brc, bout = base.get(p, (None, ""))
         runs.append(ScriptRun(p, brc, rc, bool(TRIVIAL_FAILURE.search(bout or "")), (bout or "")[-300:]))
     return ReproResult(runs)
+
+
+# ---- tests bonus (features) ----------------------------------------------------------------------
+def _test_files(tests_patch: str) -> list[str]:
+    return re.findall(r"^diff --git a/\S+ b/(\S+\.py)$", tests_patch, re.M)[:MAX_SCRIPTS]
+
+
+def _run_tests(env, test_cmd: str, files: list[str], timeout: int) -> dict[str, bool]:
+    from ..web.jobs import parse_pytest, pytest_cmd
+
+    r = env.run(f"timeout {timeout} {pytest_cmd(test_cmd, files)}", timeout=timeout + 30)
+    run = parse_pytest(r.output, r.returncode)
+    return {**{t: False for t in run.failed}, **{t: True for t in run.passed}}
+
+
+def run_new_tests(env, tests_patch: str, test_cmd: str, timeout: int = 300) -> dict[str, bool]:
+    """The agent's new tests on its patched tree: {test id: passed}."""
+    files = _test_files(tests_patch)
+    return _run_tests(env, test_cmd, files, timeout) if files else {}
+
+
+def run_new_tests_on_base(repo: str, base_commit: str | None, tests_patch: str, test_cmd: str, ids: list[str],
+                          backend: str = "auto", timeout: int = 300) -> dict[str, bool]:
+    """The same tests on the base commit with only the test files applied: {test id: passed}."""
+    from ..env import RepoEnv
+
+    with RepoEnv(repo, base_commit, backend=backend) as base:
+        try:
+            base.apply_patch(tests_patch)
+        except RuntimeError:
+            return {}
+        return _run_tests(base, test_cmd, list(ids), timeout)

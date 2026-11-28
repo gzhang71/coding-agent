@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coding Agent · Repositories</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>Coding Agent</h1>
+  <nav><a href="/">Coding Agent</a><a href="/reviews">Review PRs</a><a href="/repos" class="on">Repositories</a></nav>
+  <div class="pills" id="pills"></div>
+</header>
+<div id="offline" class="offline" hidden>Can't reach the server. Retrying… (is <code>repo-fix serve</code> running?)</div>
+<div class="layout">
+  <aside>
+    <a class="btn wide primary" href="#/new">+ Register a repo</a>
+    <h2>Repositories</h2>
+    <div id="list"><div class="empty">No repositories yet</div></div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function setOffline(on) { $("#offline").hidden = !on; }
+const api = async (path, opts = {}) => {
+  let r;
+  try { r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts}); }
+  catch (e) { const err = new Error("can't reach the server"); err.offline = true; setOffline(true); throw err; }
+  setOffline(false);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const err = new Error(data.error || r.statusText); err.status = r.status; throw err; }
+  return data;
+};
+const post = (path, body = {}) => api(path, {method: "POST", body: JSON.stringify(body)});
+const LABEL = {registering: "registering", ready: "ready", failed: "failed"};
+const badge = s => `<span class="badge b-${esc(s === "ready" ? "done" : s === "registering" ? "profiling" : s)}">${esc(LABEL[s] || s)}</span>`;
+const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
+const day = t => new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"});
+let CONFIG = null, current = null, pollTimer = null, lastSig = null, confirming = null;
+function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
+function alertInline(msg) { const d = document.createElement("div"); d.className = "error"; d.textContent = msg; $("#main").prepend(d); setTimeout(() => d.remove(), 8000); }
+
+async function loadConfig() {
+  CONFIG = await api("/api/config");
+  $("#pills").innerHTML = `<span class="pill ${CONFIG.backend === "docker" ? "ok" : "bad"}">sandbox: ${esc(CONFIG.backend)}</span>
+    <span class="pill ${CONFIG.github_auth ? "ok" : "bad"}">${CONFIG.github_auth ? "GitHub connected" : "GitHub not connected"}</span>`;
+}
+async function loadList() {
+  const repos = await api("/api/repos");
+  $("#list").innerHTML = repos.length ? repos.map(r => `
+    <a class="joblink ${current === r.id ? "active" : ""}" href="#/repo/${esc(r.id)}">
+      <div class="slug">${esc(r.slug)}</div>
+      <div class="meta">${badge(r.status)}${r.config_changed ? `<span class="badge b-unverified">config changed</span>` : ""}<span>${r.n_notes} note${r.n_notes === 1 ? "" : "s"}</span></div>
+    </a>`).join("") : `<div class="empty">No repositories yet</div>`;
+  return repos;
+}
+
+function renderNew() {
+  current = null; stopPoll();
+  const models = CONFIG.models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
+  $("#main").innerHTML = `
+  <div class="card">
+    <h2 style="margin:0 0 4px;font-size:20px">Register a repository</h2>
+    <div class="hint">Registering clones the repo, installs its dependencies into a sandbox image and runs the profile agent once. The profile (the repo's checks, written rules and a map of the code) and the notes later runs leave make up the repo's memory. Bug fixes, features and PR reviews on this repo all read it, so none of them profiles the repo again. A repo you use in a run or review without registering it is registered automatically.</div>
+    <form id="regform">
+      <label for="repo_url">Repository URL/Path</label>
+      <input class="big" id="repo_url" type="text" placeholder="https://github.com/owner/repo  or  /path/to/local/repo" autocomplete="off" required>
+      <div class="row">
+        <div><label for="model">Model for the profile agent</label><select id="model">${models}</select></div>
+      </div>
+      <details><summary>Advanced</summary>
+        <label for="setup_cmd">Setup command <span class="hint">(runs once with network to install dependencies; default installs requirements*.txt and the package)</span></label>
+        <textarea id="setup_cmd" placeholder="pip install -e '.[test]'"></textarea>
+      </details>
+      <div style="margin-top:18px"><button class="primary" type="submit" id="regbtn">Register</button></div>
+      <div id="formerr"></div>
+    </form>
+  </div>`;
+  $("#regform").addEventListener("submit", async e => {
+    e.preventDefault();
+    $("#regbtn").disabled = true;
+    try {
+      const r = await post("/api/repos", {repo_url: $("#repo_url").value.trim(), model: $("#model").value,
+                                          setup_cmd: $("#setup_cmd").value.trim() || null});
+      location.hash = `#/repo/${r.id}`;
+    } catch (err) { $("#formerr").innerHTML = `<div class="error">${esc(err.message)}</div>`; $("#regbtn").disabled = false; }
+  });
+  $("#repo_url").focus();
+  loadList().catch(() => {});
+}
+
+async function openRepo(id) {
+  if (current !== id) { current = id; lastSig = null; confirming = null; $("#main").innerHTML = `<div class="empty">Loading…</div>`; }
+  stopPoll();
+  try {
+    const r = await api(`/api/repos/${encodeURIComponent(id)}`);
+    if (current !== id) return;
+    const sig = JSON.stringify(r);
+    if (sig !== lastSig) { lastSig = sig; renderRepo(r); }
+    pollTimer = setTimeout(() => openRepo(id), r.status === "registering" ? 2000 : 10000);
+    loadList().catch(() => {});
+  } catch (err) {
+    if (current !== id) return;
+    if (err.offline) { pollTimer = setTimeout(() => openRepo(id), 3000); return; }
+    $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.status === 404 ? "This repository isn't registered." : err.message)}</div></div>`;
+  }
+}
+
+function renderRepo(r) {
+  const p = r.profile || {}, m = p.map || {}, checks = p.checks || [], rules = p.rules || [], mine = p.user_rules || [];
+  const log = r.job_id ? `<a href="/#/job/${esc(r.job_id)}">${r.status === "registering" ? "watch it register" : "registration log"}</a>` : "";
+  const link = r.is_github ? `<a href="https://github.com/${esc(r.slug)}" target="_blank" rel="noopener">${esc(r.slug)}</a>` : esc(r.slug);
+  $("#main").innerHTML = `
+  <div class="card">
+    <div class="jobhead">
+      <div><h2>${link}</h2><div class="sub">registered ${ago(r.registered)}${r.built_from ? ` · profiled at ${esc(r.built_from.slice(0, 8))}` : ""}${log ? " · " + log : ""}</div></div>
+      <div class="actions">${badge(r.status)}
+        <button id="refresh" ${r.status === "registering" ? "disabled" : ""} title="Run the profile agent again on the current code">Refresh profile</button></div>
+    </div>
+    ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
+    ${r.config_changed ? `<div class="notice">The repo's config files (lint, CI, contributing docs…) changed since it was profiled. Runs keep using the saved profile until you refresh it.</div>` : ""}
+    <div class="summary">
+      <div class="stat"><b>${r.n_checks}</b>checks</div><div class="stat"><b>${r.n_rules}</b>rules</div><div class="stat"><b>${(r.notes || []).length}</b>notes in memory</div>
+    </div>
+  </div>
+  ${m.overview || (m.layout || []).length ? `<div class="card conv">
+    <h3 style="margin:0;font-size:15px">Repo map <span class="hint">· from the profile; every agent on this repo reads it</span></h3>
+    ${m.overview ? `<p>${esc(m.overview)}</p>` : ""}
+    ${(m.layout || []).length ? `<div class="grp">Where things live</div><ul>${m.layout.map(x => `<li><code>${esc(x.path)}</code> ${esc(x.what)}</li>`).join("")}</ul>` : ""}
+    ${m.testing ? `<div class="grp">Tests</div><p style="margin:4px 0 0">${esc(m.testing)}</p>` : ""}
+  </div>` : r.status === "ready" ? `<div class="card empty">This repo was profiled before profiles included a repo map. Refresh the profile to add one.</div>` : ""}
+  ${checks.length || rules.length || mine.length ? `<div class="card conv">
+    <h3 style="margin:0;font-size:15px">Conventions <span class="hint">· a change may not add check violations</span></h3>
+    ${checks.length ? `<div class="grp">Checks</div><ul>${checks.map(c => `<li>${esc(c.name)} <code>${esc(c.command)}</code>${c.baseline ? (c.baseline.status === "clean" ? ` <span class="badge b-done">clean</span>` : ` <span class="badge b-unverified">${esc(c.baseline.violations)} existing</span>`) : ""}</li>`).join("")}</ul>` : ""}
+    ${mine.length ? `<div class="grp">Your rules</div><ul>${mine.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${rules.length ? `<div class="grp">From the repo</div><ul>${rules.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+  </div>` : ""}
+  <div class="card conv">
+    <h3 style="margin:0;font-size:15px">Memory <span class="hint">· notes from finished runs, shared by bug fixes and features and read by the review agents; delete any that are wrong</span></h3>
+    ${(r.notes || []).length ? `<ul class="notes">${r.notes.map((n, i) => ({n, i})).reverse().map(({n, i}) => `<li>
+      <span class="chip">${esc(n.source)}</span><span class="hint">${day(n.t)}</span> <span>${esc(n.text)}</span>
+      <button class="${confirming === i ? "confirm" : "danger"} small" data-del="${i}">${confirming === i ? "Confirm delete" : "Delete"}</button></li>`).join("")}</ul>`
+      : `<div class="empty">No notes yet. Each finished fix or feature adds what it changed, what broke, and what the review agent flagged; dismissed findings are remembered too.</div>`}
+  </div>`;
+  $("#refresh").onclick = async () => {
+    $("#refresh").disabled = true;
+    try { await post(`/api/repos/${encodeURIComponent(r.id)}/refresh`); openRepo(r.id); } catch (err) { alertInline(err.message); $("#refresh").disabled = false; }
+  };
+  document.querySelectorAll("[data-del]").forEach(btn => btn.onclick = async () => {
+    const i = +btn.dataset.del;
+    if (confirming !== i) { confirming = i; return renderRepo(r); }
+    confirming = null; btn.disabled = true;
+    try { await post(`/api/repos/${encodeURIComponent(r.id)}/notes/${i}/delete`); lastSig = null; openRepo(r.id); } catch (err) { alertInline(err.message); }
+  });
+}
+
+function route() {
+  const m = location.hash.match(/^#\/repo\/([\w.\-]+)/);
+  if (m) openRepo(m[1]);
+  else if (location.hash === "#/new") renderNew();
+  else loadList().then(repos => { if (repos.length) location.hash = `#/repo/${repos[0].id}`; else renderNew(); }).catch(() => renderNew());
+}
+window.addEventListener("hashchange", route);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && confirming !== null) { confirming = null; lastSig = null; if (current) openRepo(current); } });
+function start() {
+  loadConfig().then(() => { route(); loadList().catch(() => {}); })
+    .catch(err => { if (err.offline) { setTimeout(start, 3000); return; } $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.message)}</div></div>`; });
+}
+start();
+</script>
+</body>
+</html>

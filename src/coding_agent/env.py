@@ -23,6 +23,23 @@ _SCRATCH_EXCLUDES = "':(exclude)scratch_*' ':(exclude)**/scratch_*'"   # agent r
 _TEST_EXCLUDES = "':(exclude)tests/**' ':(exclude)**/test_*.py' ':(exclude)**/*_test.py' " + _SCRATCH_EXCLUDES
 
 
+def is_test_path(path: str) -> bool:
+    """The files `diff()` leaves out of a fix: tests/**, test_*.py, *_test.py."""
+    name = path.rsplit("/", 1)[-1]
+    return path.startswith("tests/") or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def split_patch(patch: str) -> tuple[str, str]:
+    """A git diff -> (source part, test part), split by file."""
+    src, tests = [], []
+    for block in re.split(r"(?m)^(?=diff --git )", patch or ""):
+        if not block.strip():
+            continue
+        m = re.match(r"diff --git a/(\S+) b/(\S+)", block)
+        (tests if m and is_test_path(m.group(2)) else src).append(block)
+    return "".join(src), "".join(tests)
+
+
 _MON = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
 _VOLATILE = (
     (re.compile(rf"\b{_MON}\s+\d{{1,2}}\s+(?:\d{{1,2}}:\d{{2}}|\d{{4}})\b"), "Jan  1 00:00"),  # ls -l dates

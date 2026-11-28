@@ -134,3 +134,8 @@ header nav a.on { background: var(--idle-bg); color: var(--ink); }
 .sev { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; padding: 1px 7px; border-radius: 999px; background: var(--idle-bg); color: var(--muted); }
 .sev.s-blocking { background: var(--bad-bg); color: var(--bad); } .sev.s-suggestion { background: var(--warn-bg); color: var(--warn); }
 [hidden] { display: none !important; }
+.notice { background: var(--warn-bg); color: var(--warn); padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-top: 12px; }
+.notes { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+.notes li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.notes li span:nth-child(3) { flex: 1; min-width: 0; }
+button.small { padding: 2px 10px; font-size: 12px; }

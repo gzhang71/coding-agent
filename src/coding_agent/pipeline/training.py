@@ -133,10 +133,15 @@ class Stage:
 def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, samples: int = 4,
          teacher: str = "claude-opus-5-5", base_model_hf: str = "<HF id of the student base>",
          signal: str = "reasoning", teacher_weights: str = "<HF id of the teacher>",
-         prev_round_dir: Path | None = None) -> list[Stage]:
+         prev_round_dir: Path | None = None, features: str | None = None, review_cases: str | None = None,
+         review_outcomes: str | None = None) -> list[Stage]:
     """`signal` (teacher_signal.select_mode) picks the distillation path: action / reasoning use
     on-policy relabels; topk adds teacher log-prob scoring + a tokenkl step; logits adds a GKD step
-    against the teacher's weights."""
+    against the teacher's weights.
+
+    `features` (repo-fix feature-instances): feature instances join the bug instances in the coding
+    agent's RL batch, one policy for both. `review_cases` (seeded PRs) and `review_outcomes` (the web
+    app's reviews dir) add RL for the PR review agent, trained into its own adapter (lora_review)."""
     r, m = round_dir, str(splits / "frozen_test.manifest.json")
     train, dev = str(splits / "train.jsonl"), str(splits / "dev.jsonl")
     rollouts = prev_rollouts or str(r / "student_rollouts.jsonl")
@@ -227,8 +232,10 @@ def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, sample
               ["difficulty-weights", str(r / "post_eval.jsonl"), "--out", str(r / "post_weights.json"),
                "--pass-rates-out", str(r / "pass_rates.json")], needs=["post-rollouts"]),
         Stage("rl-rollouts", "GRPO batches on instances the student solves only sometimes; shaped reward "
-                             "(partial credit, broken-test penalty, verified-repro bonus); groups that all tie dropped",
-              ["rl-rollouts", train, "--model", "student", "--group-size", "8", "--workers", "8",
+                             "(partial credit, broken-test penalty, verified-repro bonus); groups that all tie dropped"
+                             + ("; bug and feature instances in one batch (features: hidden tests from the merged "
+                                "change, + bonus when its own tests fail without the change)" if features else ""),
+              ["rl-rollouts", train, *([features] if features else []), "--model", "student", "--group-size", "8", "--workers", "8",
                "--pass-rates", str(r / "pass_rates.json"), "--reward", "shaped", "--dynamic-sampling",
                "--exclude-ids", m, "--out", str(r / "rl_batch.jsonl")],
               paid="Fireworks inference (8 episodes per instance)", needs=["forgetting-gate", "rl-weights"]),
@@ -239,6 +246,25 @@ def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, sample
                                          f"--loss-agg token --clip-low 0.2 --clip-high 0.28 --epochs 2 "
                                          f"{retain} --out {r / 'lora_rl'}", needs=["rl-rollouts"]),
     ]
+    if review_cases or review_outcomes:
+        stages += [
+            Stage("rl-review-rollouts", "PR review agent: 4 reviews per seeded PR (catch the planted bug, never "
+                                        "approve a buggy PR, little noise on clean ones; GRPO advantages)"
+                                        + ("; plus off-policy records from real review outcomes (resolved vs "
+                                           "ignored comments, weight 0.3)" if review_outcomes else ""),
+                  ["rl-review-rollouts", *([review_cases] if review_cases else []), "--model", "student",
+                   "--group-size", "4", "--temperature", "0.8", "--workers", "2",
+                   *(["--outcomes", review_outcomes] if review_outcomes else []),
+                   "--work", str(r / "review_work"), "--out", str(r / "review_batch.jsonl"), "--yes"],
+                  paid="Fireworks inference (4 full reviews per seeded PR)", needs=["forgetting-gate"]),
+            Stage("train-review-rl", "the review agent's own adapter: clipped policy gradient on the reviewer "
+                                     "turns, from the SFT/DPO adapter; deploy it as its own model and pick it as "
+                                     "student:<name> for reviews", None, paid="GPU hours",
+                  external=f"python scripts/train_lora.py --base {base_model_hf} --adapter {r / 'lora_dpo'} "
+                           f"--data {r / 'review_batch.jsonl'} --objective pg --loss-agg token --clip-low 0.2 "
+                           f"--clip-high 0.28 --epochs 2 {retain} --out {r / 'lora_review'}",
+                  needs=["rl-review-rollouts"]),
+        ]
     extra: list[Stage] = []
     if signal == "topk":
         extra = [
@@ -318,7 +344,8 @@ def cmd_student_train(a) -> int:
         return 2
     stages = plan(round_dir, Path(a.splits), a.rollouts, a.samples, a.teacher, a.base_model, sig.mode,
                   t_caps.weights or "<HF id of the teacher>",
-                  Path(a.runs) / a.prev_round if a.prev_round else None)
+                  Path(a.runs) / a.prev_round if a.prev_round else None,
+                  features=a.features, review_cases=a.review_cases, review_outcomes=a.review_outcomes)
     if not a.run:
         print(f"Student training round {a.round!r} (outputs in {round_dir}); nothing is run without --run.")
         print(f"Distillation signal: {sig.mode} (repo-fix distill-signal explains why)\n")
@@ -366,6 +393,11 @@ def register(subparsers) -> None:
                    help="distillation path; auto = richest the teacher/student pair supports")
     t.add_argument("--config", default="configs/models.yaml")
     t.add_argument("--prev-round", default=None, help="earlier round (e.g. r1): replay 20%% of its SFT data")
+    t.add_argument("--features", default=None,
+                   help="feature instances JSONL (repo-fix feature-instances): RL on bugs and features, one policy")
+    t.add_argument("--review-cases", default=None, help="seeded PR cases: RL for the PR review agent")
+    t.add_argument("--review-outcomes", default=None,
+                   help="the web app's reviews dir (e.g. runs/web/reviews): real outcomes as a smaller RL term")
     t.add_argument("--run", default=None, help="stage name to execute")
     t.add_argument("--yes", action="store_true", help="allow a paid stage")
     t.set_defaults(fn=cmd_student_train)

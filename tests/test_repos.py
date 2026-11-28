@@ -1,0 +1,198 @@
+"""Registered repos: profiled once, one memory shared by bug fixes, features and the review agents."""
+import json
+import subprocess
+import threading
+
+import pytest
+
+from coding_agent.policies import ScriptedPolicy
+from coding_agent.schema import Action
+from coding_agent.web import jobs as J
+from coding_agent.web import profile as P
+from coding_agent.web import repos as RP
+from coding_agent.web import review as R
+from coding_agent.web.server import serve
+from test_review import PR_URL, FakeGitHub, ReviewPolicy, make_pr_remote
+from test_tickets import TICKET, FeaturePolicy
+from test_web import G, FixingPolicy, RecordingForge, _req as _raw_req, _wait, make_remote
+
+PROFILE = {"checks": [], "install": [], "rules": ["Keep functions small"], "sources": ["README.md"],
+           "map": {"overview": "A tiny calculator package.", "testing": "pytest in tests/, one file per module.",
+                   "layout": [{"path": "calc/ops.py", "what": "arithmetic"}, {"path": "calc/text.py", "what": "strings"},
+                              {"what": "no path: dropped"}]}}
+
+
+class MemoryPolicy(FixingPolicy):
+    """Profiles the repo (PROFILE), fixes bugs like FixingPolicy, builds features like FeaturePolicy,
+    and records every task it gets."""
+    tasks: list = []
+
+    def reset(self, system, task):
+        MemoryPolicy.tasks.append((system, task))
+        if system == P.PROFILE_PROMPT:
+            self._steps, self._i = [("profile", Action("create_file", {"path": P.PROFILE_FILE,
+                                                                        "content": json.dumps(PROFILE)}))], 0
+            return
+        if "Implement this in the repository" in task or "You review a change" in system:
+            fp = FeaturePolicy()
+            fp.reset(system, task)
+            self._steps, self._i = fp._steps, 0
+            return
+        super().reset(system, task)
+
+
+def _req(url, method="GET", body=None):
+    code, raw, _ = _raw_req(url, method, body)
+    try:
+        return code, json.loads(raw)
+    except ValueError:
+        return code, raw
+
+
+def _runner(tmp_path):
+    RecordingForge.opened, MemoryPolicy.tasks = [], []
+    return J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda m: MemoryPolicy(),
+                       forge_factory=lambda ref, wd: RecordingForge(ref, wd), ticket_fetcher=lambda ref: TICKET,
+                       ticket_reporter=lambda t, body: {"commented": True, "moved_to": None})
+
+
+def _profile_runs():
+    return [t for s, t in MemoryPolicy.tasks if s == P.PROFILE_PROMPT]
+
+
+def test_register_profiles_once_and_every_run_reuses_it(tmp_path):
+    remote = make_remote(tmp_path)
+    runner = _runner(tmp_path)
+    reg = runner.register(str(remote))
+    _wait(reg)
+    assert reg.status == "done", reg.error
+    slug = reg.repo["slug"]
+    rec = runner.repos.get(slug)
+    assert rec.status == "ready" and rec.job_id == reg.id and rec.fingerprint and not rec.config_changed
+    assert reg.bugs == [] and reg.baseline == {}                      # registration only: no tests, no bugs
+    prof = runner.profiles.get(slug)
+    assert prof["map"]["overview"] == "A tiny calculator package." and len(prof["map"]["layout"]) == 2
+    assert len(_profile_runs()) == 1
+
+    fix = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
+    feat = runner.submit(J.JobConfig(repo_url=str(remote), kind="feature", ticket="ENG-7"))
+    for j in (fix, feat):
+        _wait(j)
+        assert j.status == "done", j.error
+        assert any("using the repo's profile and memory from registration" in e["msg"] for e in j.events)
+    assert len(_profile_runs()) == 1                                   # never profiled again
+    fixer = next(t for s, t in MemoryPolicy.tasks if "test_ops.py" in t)
+    assert "A tiny calculator package." in fixer and "- calc/ops.py: arithmetic" in fixer
+    assert "Keep functions small" in fixer
+
+
+def test_fixes_and_features_share_one_memory(tmp_path):
+    remote = make_remote(tmp_path)
+    runner = _runner(tmp_path)
+    fix = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))   # registers the repo on first use
+    _wait(fix)
+    slug = fix.repo["slug"]
+    assert runner.repos.get(slug).job_id == fix.id and len(_profile_runs()) == 1
+    notes = runner.repos.notes(slug)
+    assert {n["source"] for n in notes} == {"fix"} and any("calc/ops.py" in n["text"] for n in notes)
+
+    MemoryPolicy.tasks = []
+    feat = runner.submit(J.JobConfig(repo_url=str(remote), kind="feature", ticket="ENG-7"))
+    _wait(feat)
+    builder = next(t for s, t in MemoryPolicy.tasks if "Implement this in the repository" in t)
+    assert "Notes from earlier work on this repository" in builder
+    assert "[fix, " in builder and "Fix failing tests in tests/test_ops.py" in builder   # the fix run's note
+    reviewer = next(t for s, t in MemoryPolicy.tasks if "You review a change" in s)
+    assert "Fix failing tests in tests/test_ops.py" in reviewer                        # the review agent reads it
+    assert any(n["source"] == "feature" and "ENG-7: Add mul()" in n["text"] for n in runner.repos.notes(slug))
+    assert _profile_runs() == []
+
+
+def test_changed_config_is_flagged_not_reprofiled(tmp_path):
+    remote = make_remote(tmp_path)
+    runner = _runner(tmp_path)
+    _wait(runner.register(str(remote)))
+    work = tmp_path / "edit"
+    subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True)
+    (work / "CONTRIBUTING.md").write_text("Use type hints.\n")
+    subprocess.run(G + ["add", "-A"], cwd=work, check=True)
+    subprocess.run(G + ["commit", "-qm", "docs"], cwd=work, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+    job = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
+    _wait(job)
+    assert runner.repos.get(job.repo["slug"]).config_changed
+    assert any("config files changed since it was registered" in e["msg"] for e in job.events)
+    assert len(_profile_runs()) == 1
+    again = runner.register(str(remote))                               # the user refreshes it
+    _wait(again)
+    assert len(_profile_runs()) == 2 and not runner.repos.get(job.repo["slug"]).config_changed
+
+
+def test_dismissed_findings_are_remembered_for_the_analyst(tmp_path):
+    reg = RP.RepoRegistry(tmp_path / "repos", P.ProfileStore(tmp_path / "profiles"))
+    bug = J.Bug(id="a1", title="sub() ignores negative numbers", source="analysis", problem_statement="x")
+    reg.add_notes("acme/calc", [RP.dismissed_note(bug, "job1")])
+    text = RP.memory_text({}, reg.notes("acme/calc"))
+    assert "dismissed the analysis finding 'sub() ignores negative numbers'" in text and "don't report it again" in text
+
+
+def test_memory_notes_are_capped_deduped_and_deletable(tmp_path):
+    reg = RP.RepoRegistry(tmp_path / "repos", P.ProfileStore(tmp_path / "profiles"))
+    reg.add_notes("a/b", [{"text": f"note {i}", "source": "fix"} for i in range(RP.MAX_NOTES + 5)])
+    reg.add_notes("a/b", [{"text": "note 44", "source": "fix"}])            # already there
+    notes = reg.notes("a/b")
+    assert len(notes) == RP.MAX_NOTES and notes[0]["text"] == "note 5" and notes[-1]["text"] == "note 44"
+    reg.delete_note("a/b", 0)
+    assert reg.notes("a/b")[0]["text"] == "note 6"
+    with pytest.raises(ValueError):
+        reg.delete_note("a/b", 999)
+    text = RP.memory_text({}, reg.notes("a/b"))
+    assert text.count("\n- [fix, ") == RP.NOTES_IN_PROMPT and text.index("note 44") < text.index("note 43")
+
+
+def test_profiles_from_before_the_registry_are_adopted(tmp_path):
+    store = P.ProfileStore(tmp_path / "profiles")
+    store.put("acme/calc", {"checks": [], "rules": ["x"], "fingerprint": "abc", "built": 1.0})
+    store.put("acme/broken", {"checks": [], "error": "boom"})
+    reg = RP.RepoRegistry(tmp_path / "repos", store)
+    assert reg.ready("acme/calc") and reg.get("acme/calc").fingerprint == "abc"
+    assert reg.get("acme/broken") is None
+
+
+def test_review_agent_reads_the_repo_memory(tmp_path):
+    bare, _ = make_pr_remote(tmp_path)
+    FakeGitHub.posted, FakeGitHub.settings, ReviewPolicy.seen = [], {}, []
+    runner = R.ReviewRunner(R.ReviewStore(tmp_path / "reviews"), backend="local", policy_factory=lambda m: ReviewPolicy(),
+                            forge_factory=lambda ref, wd: FakeGitHub(ref, wd, bare))
+    runner.repos.add_notes("acme/calc", [{"source": "fix", "text": "add() had an off-by-one before; tests in test_ops.py"}])
+    r = runner.submit(R.ReviewConfig.from_dict({"pr_url": PR_URL, "profile": True}))
+    while r.status not in R.TERMINAL:
+        threading.Event().wait(0.1)
+    assert runner.repos.get("acme/calc").status == "ready"            # the review registered the repo
+    task = next(t for s, t in ReviewPolicy.seen if s.startswith(R.REVIEW_PROMPT))
+    assert "add() had an off-by-one before" in task
+
+
+def test_http_register_view_and_edit_memory(tmp_path):
+    runner = _runner(tmp_path)
+    httpd = serve("127.0.0.1", 0, runner=runner)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        remote = make_remote(tmp_path)
+        code, out = _req(f"{base}/api/repos", "POST", {"repo_url": str(remote)})
+        assert code == 201
+        _wait(runner.store.get(out["job"]))
+        code, repos = _req(f"{base}/api/repos")
+        assert code == 200 and repos[0]["id"] == out["id"] and repos[0]["status"] == "ready" and repos[0]["has_map"]
+        runner.repos.add_notes(repos[0]["slug"], [{"text": "wrong note", "source": "fix"}, {"text": "good note"}])
+        code, one = _req(f"{base}/api/repos/{out['id']}")
+        assert one["profile"]["map"]["overview"] and [n["text"] for n in one["notes"]] == ["wrong note", "good note"]
+        code, after = _req(f"{base}/api/repos/{out['id']}/notes/0/delete", "POST", {})
+        assert code == 200 and [n["text"] for n in after["notes"]] == ["good note"]
+        code, _ = _req(f"{base}/api/repos/{out['id']}/refresh", "POST", {})
+        assert code == 201
+        code, page = _req(f"{base}/repos")
+        assert code == 200
+    finally:
+        httpd.shutdown()

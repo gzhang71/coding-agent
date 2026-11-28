@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>Coding Agent</h1>
-  <nav><a href="/" class="on">Coding Agent</a><a href="/reviews">Review PRs</a></nav>
+  <nav><a href="/" class="on">Coding Agent</a><a href="/reviews">Review PRs</a><a href="/repos">Repositories</a></nav>
   <div class="pills" id="pills"></div>
 </header>
 <div id="offline" class="offline" hidden>Can't reach the server. Retrying… (is <code>repo-fix serve</code> running?)</div>
@@ -62,7 +62,7 @@ async function loadConfig() {
 }
 
 async function loadJobs() {
-  const jobs = await api("/api/jobs");
+  const jobs = (await api("/api/jobs")).filter(j => j.config.kind !== "register");   // on the Repositories page
   $("#jobs").innerHTML = jobs.length ? jobs.map(j => `
     <a class="joblink ${current === j.id ? "active" : ""}" href="#/job/${esc(j.id)}">
       <div class="slug">${esc(j.repo.slug || j.config.repo_url)}</div>
@@ -229,10 +229,12 @@ async function openJob(id) {
 }
 
 function stages(job) {
-  const order = ["ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing", "done"];
+  const order = job.config.kind === "register" ? ["cloning", "setup", "profiling", "done"]
+    : ["ticket", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing", "done"];
   const feature = job.config.kind === "feature";
-  const names = {ticket: "Ticket", cloning: "Clone", setup: "Environment", profiling: "Conventions", discovering: isSingle(job.config) ? "Baseline tests" : "Find bugs",
-    analyzing: "Analyze & review", fixing: feature ? "Build & verify" : "Fix & verify", done: feature ? "Review & PR" : "Review & PRs"};
+  const names = {ticket: "Ticket", cloning: "Clone", setup: "Environment", profiling: job.config.kind === "register" ? "Profile" : "Profile & memory", discovering: isSingle(job.config) ? "Baseline tests" : "Find bugs",
+    analyzing: "Analyze & review", fixing: feature ? "Build & verify" : "Fix & verify",
+    done: job.config.kind === "register" ? "Registered" : feature ? "Review & PR" : "Review & PRs"};
   const analyzes = job.config.analyze && !isSingle(job.config);
   const list = order.filter(s => (s !== "ticket" || !!job.config.ticket) && (s !== "setup" || CONFIG.backend === "docker") && (s !== "analyzing" || analyzes)
     && (s !== "profiling" || job.config.profile !== false));
@@ -389,17 +391,17 @@ function renderJob(job) {
     </div>
     ${stages(job)}
     ${job.error ? `<div class="error">${esc(job.error)}</div>` : ""}
-    <div class="summary">
+    ${job.config.kind === "register" ? `<div class="summary"><span class="hint">Registering this repo: its profile and memory are on the <a href="/repos#/repo/${esc(job.repo.slug.replace(/[^\w.\-]+/g, "__"))}">Repositories page</a>.</span></div>` : `<div class="summary">
       ${bl}${job.config.kind === "feature" ? `<div class="stat"><b>${Object.keys((job.bugs[0] && job.bugs[0].verification || {}).new_tests || {}).length}</b>new tests</div>`
         : `<div class="stat"><b>${n}</b>bugs</div><div class="stat"><b>${ver}</b>verified fixes</div>`}<div class="stat"><b>${prs}</b>PRs open</div>${waiting ? `<div class="stat attn"><b>${waiting}</b>waiting for your review</div>` : ""}
       <div class="grow"></div>
       ${canBulk ? `<button class="${confirming === "*" ? "confirm" : "primary"}" id="bulk">${confirming === "*" ? `Confirm: open ${bulkN} PR${bulkN > 1 ? "s" : ""} on ${esc(job.repo.slug)}` : `Open PRs for ${bulkN} verified fix${bulkN > 1 ? "es" : ""}`}</button>` : ""}
       ${!job.repo.can_open_prs && job.repo.base_sha && n ? `<span class="hint">Not a GitHub repo: download the patches.</span>` : ""}
-    </div>
+    </div>`}
   </div>
   ${conventionsCard(job)}
   ${n ? `<div class="card"><h3 style="margin:0;font-size:15px">${job.config.kind === "feature" ? "Feature" : "Bugs"}</h3>${job.bugs.map(b => bugCard(job, b)).join("")}</div>` :
-    job.status === "done" ? `<div class="card empty">No bugs found: the test suite passes${job.config.sources.includes("issues") ? ", there are no open bug issues" : ""}${job.config.analyze ? " and the analysis agent found nothing" : ""}.</div>` : ""}
+    job.status === "done" && job.config.kind !== "register" ? `<div class="card empty">No bugs found: the test suite passes${job.config.sources.includes("issues") ? ", there are no open bug issues" : ""}${job.config.analyze ? " and the analysis agent found nothing" : ""}.</div>` : ""}
   <div class="card">
     <h3 style="margin:0 0 10px;font-size:15px">Activity ${logFilter ? `<span class="hint">· ${esc(logFilter)} only</span>` : ""}</h3>
     <div class="log" id="log">${filtered.map(e => `<div><span class="t">${clock(e.t)}</span>${e.bug ? `<span class="bid">[${esc(e.bug)}]</span>` : ""}${esc(e.msg)}</div>`).join("") || `<div class="t">waiting…</div>`}</div>

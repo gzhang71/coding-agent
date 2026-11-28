@@ -2,8 +2,8 @@
 
 Security model
 --------------
-Every sandbox works on a private *copy* of the target repo (local dir copied, or git URL cloned
-and checked out at ``base_commit``). The copy is re-initialised as a fresh git repo with a single
+Every sandbox works on a private *copy* of the target repo (local dir copied; a git URL, or a
+local git repo given a ``base_commit``, cloned and checked out at that commit). The copy is re-initialised as a fresh git repo with a single
 ``baseline`` commit, so the original checkout is never modified, future commits of a cloned repo
 are not reachable from inside the sandbox, and ``git diff <baseline>`` yields the agent's patch.
 
@@ -96,7 +96,13 @@ def _prepare_repo(repo: str, base_commit: str | None, dest: str) -> str:
     else:
         if not os.path.isdir(repo):
             raise FileNotFoundError(f"repo not found: {repo}")
-        shutil.copytree(repo, dest, symlinks=True, ignore=shutil.ignore_patterns(*IGNORE))
+        if base_commit and os.path.exists(os.path.join(repo, ".git")):
+            # a local git repo at a past commit (e.g. feature instances mined from its history)
+            _git(os.path.dirname(dest), "clone", "--quiet", "--no-checkout", "--", os.path.abspath(repo), dest)
+            _git(dest, "checkout", "--quiet", base_commit)
+            shutil.rmtree(os.path.join(dest, ".git"))
+        else:
+            shutil.copytree(repo, dest, symlinks=True, ignore=shutil.ignore_patterns(*IGNORE))
     _git(dest, "init", "--quiet")
     _git(dest, "add", "-A")
     _git(dest, *GIT_ID, "commit", "--quiet", "--allow-empty", "--no-verify", "-m", "baseline")
