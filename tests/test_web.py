@@ -618,3 +618,36 @@ def test_relative_jobs_dir(tmp_path, remote, monkeypatch):
     assert job.status == "done", job.error
     assert (tmp_path / "runs/web" / job.id / "repo" / ".git").is_dir()
     assert not (tmp_path / "runs/web" / job.id / "runs").exists()
+
+
+def test_delete_run(tmp_path, remote):
+    runner = _runner(tmp_path)
+    job = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
+    _wait(job)
+    d = runner.store.dir(job)
+    assert (d / "repo").is_dir()
+    runner.delete(job)
+    assert not d.exists() and runner.store.get(job.id) is None and runner.store.list() == []
+    assert J.JobStore(tmp_path / "jobs").get(job.id) is None          # gone after a restart too
+
+
+def test_delete_refuses_while_working(tmp_path, remote):
+    runner = _runner(tmp_path)
+    job = runner.store.create(J.JobConfig(repo_url=str(remote)))
+    job.status = "fixing"
+    with pytest.raises(ValueError, match="still working"):
+        runner.delete(job)
+    job.status = "done"
+    job.bugs = [J.Bug(id="a1", title="t", source="analysis", problem_statement="p", status="approved")]
+    with pytest.raises(ValueError, match="still working"):
+        runner.delete(job)
+    assert runner.store.dir(job).exists()
+
+
+def test_http_delete(server, remote):
+    base, runner = server
+    job = runner.submit(J.JobConfig(repo_url=str(remote), analyze=False))
+    _wait(job)
+    assert _req(f"{base}/api/jobs/{job.id}/delete", "POST", {})[0] == 200
+    assert json.loads(_req(f"{base}/api/jobs")[1]) == []
+    assert _req(f"{base}/api/jobs/{job.id}/delete", "POST", {})[0] == 404

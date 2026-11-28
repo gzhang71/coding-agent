@@ -52,6 +52,8 @@ from .forge import ForgeError, LocalForge, RepoRef, git, make_forge, parse_repo_
 DEFAULT_TEST_CMD = "python -m pytest -q -p no:cacheprovider"
 MAX_DESCRIPTION = 20_000
 REVIEWABLE = ("needs_review", "rejected")   # findings waiting for the user
+TERMINAL = ("done", "failed", "cancelled")
+BUG_BUSY = ("approved", "fixing", "checking", "verifying", "reviewing")
 _OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED) (\S+)")
 _SECTION = re.compile(r"^_{3,} (.+?) _{3,}$")
 
@@ -284,6 +286,11 @@ class JobStore:
     def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
 
+    def remove(self, job: Job) -> None:
+        with self.lock:
+            self.jobs.pop(job.id, None)
+        shutil.rmtree(self.dir(job), ignore_errors=True)
+
 
 # ---- runner -----------------------------------------------------------------------------------
 PolicyFactory = Callable[[str], Any]
@@ -347,6 +354,24 @@ class JobRunner:
         self._log(job, f"queued {ref.slug} with {cfg.model}")
         self.pool.submit(self._run, job)
         return job
+
+    def delete(self, job: Job) -> None:
+        """Remove a finished run: its folder (clone, job.json, logs) and its docker images. PRs and
+        branches already on GitHub, and the repo's conventions profile, are left alone."""
+        busy = [b.id for b in job.bugs if b.status in BUG_BUSY or (b.pr and b.pr.get("state") == "opening")]
+        if job.status not in TERMINAL or busy:
+            raise ValueError("this run is still working; cancel it or wait for it to finish")
+        self.store.remove(job)
+        for d in (self._cancel, self._forges, self._repo_locks):
+            d.pop(job.id, None)
+        if self.backend == "docker":
+            from .envsetup import remove_image
+            for tag in {f"repo-fix-env:{job.id}", f"repo-fix-env:{job.id}-tools", job.image}:
+                if tag and tag.startswith("repo-fix-env:"):
+                    try:
+                        remove_image(tag)
+                    except Exception:  # noqa: BLE001 - a leftover image must not keep the run listed
+                        pass
 
     def cancel(self, job: Job) -> None:
         ev = self._cancel.get(job.id)

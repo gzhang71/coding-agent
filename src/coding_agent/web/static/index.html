@@ -67,6 +67,8 @@ details summary { cursor: pointer; color: var(--muted); margin-top: 14px; }
 .review .head { font-weight: 600; margin-bottom: 4px; }
 .review .repro { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 6px; }
 .stat.attn b { color: var(--warn); }
+.offline { position: sticky; top: 0; z-index: 5; background: var(--warn-bg); color: var(--warn); padding: 8px 20px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.offline[hidden] { display: none; }
 .lint { font-size: 12px; margin-top: 8px; }
 .lint.ok { color: var(--ok); } .lint.bad { color: var(--bad); }
 .lint ul { margin: 4px 0 0; padding-left: 18px; font-family: var(--mono); word-break: break-all; }
@@ -116,6 +118,7 @@ pre.diff .h { color: var(--hunk); } pre.diff .f { font-weight: 700; }
   <h1>Coding Agent</h1>
   <div class="pills" id="pills"></div>
 </header>
+<div id="offline" class="offline" hidden>Can't reach the server. Retrying… (is <code>repo-fix serve</code> running?)</div>
 <div class="layout">
   <aside>
     <a class="btn wide primary" href="#/new">+ New run</a>
@@ -128,12 +131,18 @@ pre.diff .h { color: var(--hunk); } pre.diff .f { font-weight: 700; }
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// Network failures (server restarting, laptop asleep) are marked `offline` so pages retry instead
+// of giving up; HTTP errors carry `status` and are real answers from the server.
 const api = async (path, opts = {}) => {
-  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  let r;
+  try { r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts}); }
+  catch (e) { const err = new Error("can't reach the server"); err.offline = true; setOffline(true); throw err; }
+  setOffline(false);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (!r.ok) { const err = new Error(data.error || r.statusText); err.status = r.status; throw err; }
   return data;
 };
+function setOffline(on) { const el = document.getElementById("offline"); if (el) el.hidden = !on; }
 const ACTIVE = new Set(["queued", "cloning", "setup", "profiling", "discovering", "analyzing", "fixing"]);
 const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying"]);
 const REVIEWABLE = new Set(["needs_review", "rejected"]);
@@ -248,7 +257,7 @@ function renderNew(prefill = {}) {
     catch (err) { $("#formerr").innerHTML = `<div class="error">${esc(err.message)}</div>`; $("#startbtn").disabled = false; }
   });
   $("#repo_url").focus();
-  loadJobs();
+  loadJobs().catch(() => {});
 }
 
 function stopPoll() { if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
@@ -265,9 +274,14 @@ async function openJob(id) {
     if (sig !== lastSig) { lastSig = sig; renderJob(job); }   // so clicks and selections survive polling
     const busy = ACTIVE.has(job.status) || job.bugs.some(b => BUG_BUSY.has(b.status) || (b.pr && b.pr.state === "opening"));
     pollTimer = setTimeout(() => openJob(id), busy ? 1500 : 6000);
-    loadJobs();
+    loadJobs().catch(() => {});
   } catch (err) {
-    $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.message)}</div></div>`;
+    if (current !== id) return;
+    if (err.offline) {   // keep what's on screen and try again; the banner says why
+      pollTimer = setTimeout(() => openJob(id), 3000);
+      return;
+    }
+    $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.status === 404 ? "This run doesn't exist (it may have been removed)." : err.message)}</div></div>`;
   }
 }
 
@@ -400,7 +414,9 @@ function renderJob(job) {
       <div><h2>${repoLink}</h2><div class="sub">${base}${esc(job.config.model)} · started ${ago(job.created)}</div></div>
       <div class="actions">${badge(job.status)}
         ${ACTIVE.has(job.status) ? `<button class="danger" id="cancel">Cancel</button>` : ""}
-        <button id="rerun">Run again</button></div>
+        <button id="rerun">Run again</button>
+        ${ACTIVE.has(job.status) ? "" : `<button class="${confirming === "delete" ? "confirm" : "danger"}" id="delete"
+          title="Deletes this run's files and sandbox images. PRs already opened stay on GitHub.">${confirming === "delete" ? "Confirm: remove run" : "Remove run"}</button>`}</div>
     </div>
     ${stages(job)}
     ${job.error ? `<div class="error">${esc(job.error)}</div>` : ""}
@@ -420,6 +436,15 @@ function renderJob(job) {
   </div>`;
   const lg = $("#log"); if (atBottom) lg.scrollTop = lg.scrollHeight;
   const c = $("#cancel"); if (c) c.onclick = async () => { c.disabled = true; await api(`/api/jobs/${job.id}/cancel`, {method: "POST"}); openJob(job.id); };
+  const del = $("#delete");
+  if (del) del.onclick = async () => {
+    if (confirming !== "delete") { confirming = "delete"; return renderJob(job); }
+    confirming = null; del.disabled = true;
+    try {
+      await api(`/api/jobs/${encodeURIComponent(job.id)}/delete`, {method: "POST"});
+      current = null; stopPoll(); location.hash = "#/new"; loadJobs().catch(() => {});
+    } catch (err) { alertInline(err.message); renderJob(job); }
+  };
   $("#rerun").onclick = () => {
     location.hash = "#/new";
     setTimeout(() => {
@@ -469,8 +494,14 @@ function route() {
 }
 window.addEventListener("hashchange", route);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && confirming) { confirming = null; if (current) openJob(current); } });
-loadConfig().then(() => { route(); loadJobs(); setInterval(() => { if (!current) loadJobs(); }, 10000); })
-  .catch(err => { $("#main").innerHTML = `<div class="card"><div class="error">Cannot reach the server: ${esc(err.message)}</div></div>`; });
+function start() {
+  loadConfig().then(() => { route(); loadJobs().catch(() => {}); setInterval(() => { if (!current) loadJobs().catch(() => {}); }, 10000); })
+    .catch(err => {
+      if (err.offline) { setTimeout(start, 3000); return; }   // server not up yet: keep trying
+      $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.message)}</div></div>`;
+    });
+}
+start();
 </script>
 </body>
 </html>

@@ -13,6 +13,7 @@ API
                                            bug_description: fix only that bug
   GET  /api/jobs/<id>?since=<seq>          job state + events after seq
   POST /api/jobs/<id>/cancel
+  POST /api/jobs/<id>/delete               remove a finished run (folder + docker images; not its PRs)
   POST /api/jobs/<id>/bugs/<bug>/pr        open a PR for one fix
   POST /api/jobs/<id>/prs                  open PRs for every verified fix
   POST /api/jobs/<id>/bugs/<bug>/approve   fix a finding left for review, then open its PR
@@ -143,6 +144,16 @@ def make_handler(runner: JobRunner):
                 prof["user_rules"] = parse_user_rules(text)
                 runner.profiles.put(m.group(1), prof)
                 return self._json(prof)
+            m = re.fullmatch(r"/api/jobs/([\w-]+)/delete", path)
+            if m:
+                job, _ = self._job_bug(m.group(1))
+                if job is None:
+                    return self._err(404, "no such job")
+                try:
+                    runner.delete(job)
+                except ValueError as e:
+                    return self._err(400, str(e))
+                return self._json({"ok": True})
             m = re.fullmatch(r"/api/jobs/([\w-]+)/cancel", path)
             if m:
                 job, _ = self._job_bug(m.group(1))
