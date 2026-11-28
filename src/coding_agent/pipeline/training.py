@@ -224,6 +224,11 @@ def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, sample
                                  "toward the base (scripts/interpolate_lora.py --alpha 0.5) and re-evaluate",
               ["forgetting-check", "--before", before_label, "--after", after_label],
               needs=["eval", "dev-before"]),
+        Stage("promote", "switch student.serving.model_name to the new adapter only if the held-out checks pass "
+                         "(the forgetting gate on dev bugs" + (", and on held-out features" if features else "")
+                         + "); every decision is logged to runs/promotions.jsonl",
+              ["promote", "--role", "coding", "--model", "accounts/<acct>/models/<fine-tuned-id>",
+               "--before", before_label, "--after", after_label, "--yes"], needs=["forgetting-gate"]),
         Stage("post-rollouts", f"fine-tuned student on train, {samples} samples/instance (pass rates moved)",
               ["eval", train, "--model", "student", "--samples", str(samples), "--temperature", "0.7",
                "--workers", "8", "--out", str(r / "post_eval.jsonl")],
@@ -264,6 +269,15 @@ def plan(round_dir: Path, splits: Path, prev_rollouts: str | None = None, sample
                            f"--data {r / 'review_batch.jsonl'} --objective pg --loss-agg token --clip-low 0.2 "
                            f"--clip-high 0.28 --epochs 2 {retain} --out {r / 'lora_review'}",
                   needs=["rl-review-rollouts"]),
+            Stage("review-bench-after", "the new review adapter on HELD-OUT seeded PRs (not the ones it trained on)",
+                  ["review-bench", "<held-out cases.jsonl>", "--model", "student:<review-adapter>", "--label",
+                   "review-after", "--yes"], paid="Fireworks inference", needs=["train-review-rl"]),
+            Stage("promote-review", "switch the web app's student-review model only if false approvals stay 0, "
+                                    "recall doesn't drop more than 5 points and noise on clean PRs doesn't rise",
+                  ["promote", "--role", "review", "--model", "accounts/<acct>/models/<review-adapter>",
+                   "--review-before", "runs/review_bench/<current>/results.json",
+                   "--review-after", "runs/review_bench/review-after/results.json", "--yes"],
+                  needs=["review-bench-after"]),
         ]
     extra: list[Stage] = []
     if signal == "topk":

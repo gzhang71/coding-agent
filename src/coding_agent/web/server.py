@@ -180,7 +180,7 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                 since = int(parse_qs(u.query).get("since", ["0"])[0] or 0)
                 return self._json(rv.to_dict(since=since))
             if path == "/api/config":
-                return self._json({"models": [{"id": m, "label": l} for m, l in MODELS],
+                return self._json({"models": [{"id": m, "label": l} for m, l in models()],
                                    "default_test_cmd": DEFAULT_TEST_CMD, "backend": runner.backend,
                                    "github_auth": bool(github_token()), "tickets": tickets_configured()})
             if path == "/api/jobs":
@@ -375,6 +375,16 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
             return self._err(404, "not found")
 
     return Handler
+
+
+def models() -> list[tuple[str, str]]:
+    """MODELS, plus the review agent's adapter once `repo-fix promote --role review` has set one."""
+    try:
+        from ..policies import StudentServingConfig
+        name = StudentServingConfig.load().review_model_name
+    except Exception:  # noqa: BLE001 - no config file: the fixed list
+        name = ""
+    return MODELS + ([("student-review", f"Student review adapter ({name})")] if name else [])
 
 
 PR_SYNC_INTERVAL = 1800

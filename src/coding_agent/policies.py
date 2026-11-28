@@ -254,6 +254,7 @@ class StudentServingConfig:
     submit_gate: bool = True                 # bounce one unverified submit per episode
     step_notice: int = 0                     # "[N steps left]" on observations once N <= this (0 = off)
     max_steps: int = 50                      # step budget for student episodes (eval, RL)
+    review_model_name: str = ""              # the review agent's own adapter ("student-review"); set by promote
 
     def agent_options(self):
         from .agent import AgentOptions
@@ -333,12 +334,19 @@ def make_policy(model: str, temperature: float | None = None) -> Policy:
     gpt-* / o<N>*   -> OpenAIPolicy (teacher)
     student         -> LocalModelPolicy using student.serving in configs/models.yaml
     student:<name>  -> same, overriding model_name
+    student-review  -> same, with student.serving.review_model_name (the promoted review adapter)
     `temperature` overrides the student's sampling temperature (teachers sample at their default).
     """
     if model.startswith("claude-"):
         return AnthropicPolicy(model=model)
     if model.startswith("gpt-") or (model[:1] == "o" and model[1:2].isdigit()):
         return OpenAIPolicy(model=model)
+    if model == "student-review":
+        cfg = StudentServingConfig.load()
+        if not cfg.review_model_name:
+            raise ValueError("no review adapter promoted yet (repo-fix promote --role review); "
+                             "use student:<name> or another model")
+        model = f"student:{cfg.review_model_name}"
     if model == "student" or model.startswith("student:"):
         cfg = StudentServingConfig.load()
         if ":" in model:

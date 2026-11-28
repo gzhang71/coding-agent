@@ -376,6 +376,16 @@ The stages, in order:
     reading. The cases use the review benchmark's format. Real posted reviews add a smaller,
     off-policy term: comments resolved +1, replied to +½, left open −½, centred and weighted 0.3.
 
+**Promoting a new adapter** (`repo-fix promote`, no model calls). A deployed adapter becomes the
+default only if it passes held-out checks; before this, switching was a hand edit of
+`configs/models.yaml`. `--role coding` runs the forgetting gate on the dev bugs, plus held-out
+feature instances if given (`--features-before/--features-after`). `--role review` compares
+review-benchmark results on held-out seeded PRs: false approvals must stay at 0, recall can't
+drop more than 5 points, noise on clean PRs can't rise by more than 0.5 comments per PR, and no
+more reviews can fail to finish. On a pass with `--yes` it sets `student.serving.model_name`, or
+`review_model_name` (which the web app uses as `student-review`), keeping the file's comments.
+Every decision is appended to `runs/promotions.jsonl`. The round plan includes both checks.
+
 **Difficulty weighting** (`repo-fix difficulty-weights`, no model calls). Training effort goes
 where the student's pass rate p is low, not by which model solved an instance:
 
@@ -428,7 +438,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 |---|---|
 | Clean and split | `audit` (validation, flakiness, dedup incl. semantic, leakage, secrets/PII), `split`, `eval-set` |
 | Training data | `distill`, `mix`, `sft-mix`, `aux-tasks`, `prefs`, `augment`, `onpolicy-distill`, `difficulty-weights` |
-| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases` |
+| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote` |
 | Retrieval | `retrieval-index`, `retrieve` (hybrid TF-IDF + embeddings) |
 | Training | `distill-signal`, `token-distill`, `export-chat-ft`, `fireworks-deploy`, `student-train` |
 

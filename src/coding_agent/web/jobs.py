@@ -380,7 +380,7 @@ def check_model_credentials(model: str) -> None:
             raise RuntimeError("the openai package is not installed (pip install -e '.[openai]')")
         if not os.environ.get("OPENAI_API_KEY"):
             raise RuntimeError("OPENAI_API_KEY is not set in the environment of `repo-fix serve`")
-    elif model == "student" or model.startswith("student:"):
+    elif model in ("student", "student-review") or model.startswith("student:"):
         from ..policies import StudentServingConfig
 
         cfg = StudentServingConfig.load()
