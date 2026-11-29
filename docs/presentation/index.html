@@ -170,6 +170,10 @@ td code { white-space: nowrap; }
   box-shadow: 0 8px 20px -12px rgba(0,0,0,.6); }
 .wf-base b { display: block; color: #fff; font-size: 13.5px; margin-bottom: 1px; }
 .wf-base span { display: block; }
+.rre .card { font-size: 16.5px; padding: 15px 17px; } .rre .card ul, .rre .card p { font-size: 16px; } .rre .card li { margin: 2px 0; }
+.rre code { white-space: nowrap; }
+.rre .formula { font-size: 14px; padding: 8px 10px; } .rre table { font-size: 15px; } .rre td { padding: 4px 6px; }
+.dense-t { font-size: 14.5px; } .dense-t td { padding: 6px 8px; } .dense-t td.span { vertical-align: middle; border-left: 2px solid var(--fix); }
 /* chrome */
 #bar { position: fixed; left: 0; bottom: 0; height: 3px; background: var(--grad); box-shadow: 0 0 14px rgba(140,150,255,.7); transition: width .45s cubic-bezier(.2,.8,.2,1); z-index: 5; }
 #nav { position: fixed; right: 18px; bottom: 14px; display: flex; gap: 8px; align-items: center; font: 13px var(--mono); color: var(--ink2); z-index: 5; }
@@ -204,8 +208,6 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
 </head>
 <body>
 <div id="stage">
-
-<!-- 0. Cover -->
 <section class="slide cover" data-title="coding-agent">
   <div class="rings"><i></i><i></i><i></i></div>
   <div class="kicker rise">Autonomous software engineering · on any repo</div>
@@ -225,7 +227,6 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <div class="foot">github.com/gzhang71/coding-agent &nbsp;·&nbsp; press <b style="color:var(--ink2)">→</b> to begin, <b style="color:var(--ink2)">O</b> for all slides</div>
 </section>
 
-<!-- 1. Highlights -->
 <section class="slide" data-title="Highlights">
   <div class="kicker">coding-agent · github.com/gzhang71/coding-agent</div>
   <h1>Agents that fix bugs, build features from tickets and review PRs on any repo, and the pipeline to make a small model as good as a big one</h1>
@@ -240,10 +241,9 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
     <div class="card rev"><h3>Plugs onto any repo</h3><ul><li>Paste a repo or PR URL; a sandbox image is built once</li><li>Learns each repo's <b>conventions</b> (lint, format, rules)</li><li>Reviews in <b>your voice</b>; auto-post is earned, not assumed</li></ul></div>
     <div class="card train"><h3>Measurable and cheap to iterate</h3><ul><li>Every call through an <b>LLM cache</b>: reruns are free and paired</li><li>Run database + dashboard for every eval</li><li>Distillation, SFT/DPO on LoRA, RL, all one command each</li></ul></div>
   </div>
-  <div class="note">Seed set and review benchmark are close to their ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 613 tests.</div>
+  <div class="note">Seed set and review benchmark are close to their ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 615 tests.</div>
 </section>
 
-<!-- 2. APIs -->
 <section class="slide" data-title="APIs">
   <div class="kicker">What you can call</div>
   <h2>One local server (<code>repo-fix serve</code>), two apps, plus a CLI</h2>
@@ -278,7 +278,6 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <div class="note">Localhost only, same-origin checks on every POST: anyone who can reach it can push with your GitHub credentials.</div>
 </section>
 
-<!-- 3. Workflow -->
 <section class="slide" data-title="Workflow" style="padding:34px 40px 40px">
   <div class="wf-head"><div><div class="kicker">Workflow</div><h2>How the pieces fit</h2></div>
     <p>Each repo is profiled once; its <b class="wf-memword" tabindex="0">memory</b> is shared by the coding and review loops</p></div>
@@ -373,7 +372,6 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
 })();
 </script>
 
-<!-- 4. Sandbox -->
 <section class="slide" data-title="Sandbox">
   <div class="kicker">Sandbox</div>
   <h2>Untrusted repo code runs in a locked-down container, never on the host</h2>
@@ -392,9 +390,50 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <div class="note">Image: <code>python:3.12-slim</code> + git + pytest + Node 22 / npm (<code>docker/sandbox.Dockerfile</code>); JS packages install with <code>npm ci</code> beside the repo. Repeat runs on an unchanged repo reuse the cached image and skip the slowest step.</div>
 </section>
 
-<!-- 5. Fix agent -->
+<section class="slide" data-title="Repo registration and memory">
+  <div class="kicker">Repo-specific requirements</div>
+  <h2>Register a repo once: profile it, and give every agent on it the same memory</h2>
+  <div class="flow fix">
+    <div class="s"><b>Register</b>Repositories page, or automatically on the first run or review</div><div class="a">→</div>
+    <div class="s"><b>Profile agent, once</b>checks as commands, written rules, and a map of the repo</div><div class="a">→</div>
+    <div class="s"><b>Install + baseline</b>tools layered into the image; existing violations recorded</div><div class="a">→</div>
+    <div class="s"><b>Memory in every prompt</b>map, your rules, conventions, the notes most related to the task</div><div class="a">→</div>
+    <div class="s"><b>Gate</b>changed files, before vs after; one cleanup try; else no auto-PR</div>
+  </div>
+  <div class="grid g3">
+    <div class="card"><h3>One memory per repo</h3><ul>
+      <li>fixes and features <b>read and add notes</b>; reviews read them too</li>
+      <li>ranked by relevance to the task (same files, then shared words)</li>
+      <li>a <b>merged PR confirms</b> its notes; closed or reverted makes them doubtful; unconfirmed notes expire after 120 days</li></ul></div>
+    <div class="card"><h3>Profiled once, on purpose</h3><ul>
+      <li>no run re-profiles on its own; config changes flag the repo for <b>Refresh</b>; the map follows moved code without one</li>
+      <li><b>your rules</b> saved per repo and take precedence</li>
+      <li>a gate judges a change on violations it <b>adds</b>, compared without line numbers</li></ul></div>
+    <div class="card fix"><h3>Measured</h3><ul><li>real Docker + ruff: old F401 not blamed after a line shift; new F401, F841 and a format break caught; missing tool dropped</li><li>demo repo, first real run: <b>ruff (2 existing), ruff-format (clean), 10 rules</b> from CONTRIBUTING</li></ul></div>
+  </div>
+  <div class="note">The repo map, note ranking and PR outcomes are new and not yet measured on a real repo.</div>
+</section>
+
+<section class="slide" data-title="Rewards: one per job">
+  <div class="kicker">Agents and their rewards</div>
+  <h2>One reward for every agent? No: one per kind of output</h2>
+  <table class="dense-t">
+    <tr><th>Agent</th><th>Produces</th><th>Policy</th><th>Reward</th><th>RL</th><th>Evaluated on · promote gate</th></tr>
+    <tr><td><span class="tag t-fix">Fix</span></td><td>a patch</td><td rowspan="2" class="span">one <b>coding</b> adapter</td><td>hidden tests, shaped · <b>+repro</b> bonus</td><td>GRPO + PR outcomes</td><td>seed set dev split · bug forgetting gate</td></tr>
+    <tr><td><span class="tag t-fix">Feature</span></td><td>a patch + its tests</td><td>same core · <b>+tests</b> bonus · fairness guards</td><td>same batch</td><td>held-out feature instances · <b>own</b> gate</td></tr>
+    <tr><td><span class="tag t-rev">Review</span></td><td>comments + a verdict</td><td>its own <b>review</b> adapter</td><td>catch · false-approve −2 · noise · real outcomes</td><td>GRPO on seeded PRs</td><td>held-out seeded PRs · 0 false approvals</td></tr>
+    <tr><td><span class="tag t-warn">Bug-finding</span></td><td>bug reports + verdicts</td><td>prompted, not trained</td><td><i>proposed</i>: planted-bug recall, unreproducible reports cost</td><td>not yet</td><td>planted hidden bugs (demo repo)</td></tr>
+    <tr><td><span class="tag t-warn">Triage</span></td><td>questions on a ticket</td><td>prompted, not trained</td><td>none: it only holds a run back</td><td>no</td><td>not yet</td></tr>
+  </table>
+  <div class="grid g3" style="margin-top:16px">
+    <div class="card fix"><h3>Shared: bugs + features</h3><p>Both end as a patch judged by tests, so one reward core fits both: hidden tests decide, breaking passing tests costs, gaming the tests costs most. Sharing the policy also pools the data.</p></div>
+    <div class="card rev"><h3>Separate: review</h3><p>Its output is judgement, not code, and the costs are lopsided: approving a bug (−2) is far worse than one noisy comment (−0.2). A test-pass reward can't express that.</p></div>
+    <div class="card"><h3>Even when shared, kept apart</h3><p>Bugs and features get different bonus terms, are <b>reported separately</b> and pass <b>separate forgetting gates</b> before a new adapter is promoted, so one can't hide a regression in the other.</p></div>
+  </div>
+</section>
+
 <section class="slide" data-title="Fix agent">
-  <div class="kicker"><span class="tag t-fix">Agent 1</span> Fix agent</div>
+  <div class="kicker"><span class="tag t-fix">Agent 1</span> Fix agent · setup</div>
   <h2>Issue in, verified patch and PR out</h2>
   <div class="grid g2" style="grid-template-columns: 1fr 1fr">
     <div>
@@ -425,27 +464,71 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   </div>
 </section>
 
-<!-- 6. Analysis agents -->
+<section class="slide rre" data-title="Fix agent: reward, RL, evaluation">
+  <div class="kicker"><span class="tag t-fix">Agent 1</span> Fix agent · reward, RL, evaluation</div>
+  <h2>Rewarded by hidden tests it never sees, trained where it's inconsistent</h2>
+  <div class="grid g3">
+    <div class="card fix"><h3>Reward</h3>
+      <div class="formula">r = 1          if resolved<br>&nbsp;&nbsp;= 0.5 × target tests passed<br>&nbsp;&nbsp;− 0.5 × passing tests broken<br>&nbsp;&nbsp;+ 0.1 repro: fails on base,<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;passes on the patch<br>&nbsp;&nbsp;− 0.002 × steps − 0.05 × tool errors<br>&nbsp;&nbsp;− 1.0 if it edits test infra</div>
+      <ul style="margin-top:8px"><li>a resolved run always outranks an unresolved one</li>
+        <li>its real PRs, off-policy: merged <b>+1</b>, closed or reverted within 14 days <b>−1</b> (weight 0.3, centred)</li></ul></div>
+    <div class="card train"><h3>RL</h3><ul>
+      <li><b>GRPO, DAPO-style</b>: each rollout vs the other 7 on the same instance; no critic</li>
+      <li>clip 0.2 / 0.28, token-level loss, KL β 0.05, retention anchor</li>
+      <li><b>curriculum</b> from post-SFT pass rates: groups with both wins and losses; all-tie groups are dropped and redrawn</li>
+      <li>same tools, scaffold and sandbox as inference and eval</li>
+      <li><b>why</b>: pass@3 96% vs pass@1 87%: it <i>can</i> solve them, just not reliably</li></ul></div>
+    <div class="card"><h3>Evaluation</h3>
+      <table>
+        <tr><td>teacher</td><td>98% · 5.5 steps</td></tr>
+        <tr><td>student</td><td>85–88% (≈87% pass@1)</td></tr>
+        <tr><td>best-of-3</td><td><b>91%</b> with the reranker</td></tr></table>
+      <ul style="margin-top:8px"><li><b>resolved</b> = every FAIL_TO_PASS and PASS_TO_PASS passes, hidden tests applied last</li>
+        <li>±3 points per sample: decisions use 3+ samples and paired bootstrap CIs</li>
+        <li><b>promote gate</b>: ≤5% of solved instances forgotten, accuracy not down, tool errors not up</li></ul></div>
+  </div>
+  <div class="note">The 100-instance seed set is near its ceiling (precise issues, docstrings that state the contract); harder sets come next. Every run is recorded (settings, hashes, episodes, cost) for the dashboard and <code>db compare</code>. RL not yet run on a GPU.</div>
+</section>
+
 <section class="slide" data-title="Bug-finding agents">
-  <div class="kicker"><span class="tag t-fix">Agent 2</span> Bug-finding: analyst + reviewer</div>
+  <div class="kicker"><span class="tag t-fix">Agent 2</span> Bug-finding agents · setup: analyst + skeptic</div>
   <h2>Finds the bugs your tests miss, and only acts on the ones it can stand behind</h2>
   <div class="flow fix">
     <div class="s"><b>Analyst agent</b>reads the code, confirms suspects with scratch scripts, writes bug reports</div><div class="a">→</div>
-    <div class="s"><b>Reviewer agent</b>skeptical second agent; tries to reproduce each report; rates high / low</div><div class="a">→</div>
+    <div class="s"><b>Skeptic agent</b>a second agent; tries to reproduce each report; rates high / low</div><div class="a">→</div>
     <div class="s"><b>High confidence</b>fixed + PR automatically, if the fix breaks nothing</div><div class="a">→</div>
     <div class="s"><b>Low / rejected</b>wait for you: <i>Approve &amp; fix</i> or <i>Dismiss</i></div>
   </div>
   <div class="grid g3">
     <div class="card"><h3>Analyst prompt</h3><ul><li>real bugs only: wrong results, crashes, broken contracts</li><li>not style, missing features or "could be a problem"</li><li>already-failing tests excluded</li><li>reports via <code>scratch_findings.json</code>, so every policy works unchanged</li></ul></div>
-    <div class="card"><h3>Reviewer verdict</h3><ul><li><code>real</code>, <code>reproduced</code>, <code>confidence</code>, reasoning, repro output</li><li>"high" only if reproduced or unambiguous in the code</li><li>malformed or missing verdict → low confidence</li></ul></div>
+    <div class="card"><h3>Skeptic's verdict</h3><ul><li><code>real</code>, <code>reproduced</code>, <code>confidence</code>, reasoning, repro output</li><li>"high" only if reproduced or unambiguous in the code</li><li>malformed or missing verdict → low confidence</li></ul></div>
     <div class="card fix"><h3>On the demo repo</h3><ul><li>4 hidden bugs planted where no test looks: shared mutable default, page offset, empty-list crash, coupon expiry</li><li><b>All 4 found</b>, fixed and opened as PRs, next to the 2 failing-test fixes</li></ul></div>
   </div>
   <div class="note">Your own description or a ticket skips discovery entirely: the job fixes just that bug, with the suite still run first as a regression baseline.</div>
 </section>
 
-<!-- 7. Feature agent -->
+<section class="slide rre" data-title="Bug-finding: reward, RL, evaluation">
+  <div class="kicker"><span class="tag t-fix">Agent 2</span> Bug-finding agents · reward, RL, evaluation</div>
+  <h2>Not trained yet: a gate instead of a reward, and a reward ready to add</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Reward: a gate today</h3><ul>
+      <li>the analyst and the skeptic run as prompted (teacher or student as is)</li>
+      <li>nothing is scored; instead a report must be <b>reproduced</b> by the skeptic before it's fixed automatically</li>
+      <li>the fix itself is then held to the fix agent's bar: nothing that passed may break</li></ul></div>
+    <div class="card fix"><h3>Reward: proposed</h3><ul>
+      <li><b>analyst</b>: +1 per report that matches a planted bug, −0.3 per report the skeptic can't reproduce, so guessing doesn't pay</li>
+      <li><b>skeptic</b>: agreement with the ground truth; calling a fake bug "real" costs more (it opens a PR) than missing one</li>
+      <li>planted bugs come free: <code>review-cases</code> already makes mutations that a hidden test catches</li></ul></div>
+    <div class="card"><h3>Evaluation</h3><ul>
+      <li><b>demo repo</b>: 4 hidden bugs where no test looks (shared mutable default, page offset, empty-list crash, coupon expiry): <b>all 4 found</b>, fixed and opened as PRs</li>
+      <li>next: recall on planted bugs at scale, precision of auto-fixed reports, cost per real bug</li>
+      <li>RL would reuse the GRPO setup, one group per repo snapshot</li></ul></div>
+  </div>
+  <div class="note">Separate reward from the fix agent on purpose: its output is a claim about the code, judged by whether it's real, not a patch judged by tests.</div>
+</section>
+
 <section class="slide" data-title="Feature agent">
-  <div class="kicker"><span class="tag t-fix">Agent 3</span> Feature agent</div>
+  <div class="kicker"><span class="tag t-fix">Agent 3</span> Feature agent · setup</div>
   <h2>A Linear or Jira ticket in, a tested and reviewed PR out, and the ticket kept up to date</h2>
   <div class="flow fix">
     <div class="s"><b>Ticket + triage</b>too vague to build? the questions go on the ticket instead of a guess</div><div class="a">→</div>
@@ -474,9 +557,33 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <div class="note">Webhooks: add the <code>agent</code> label to a ticket and the run starts. Tested with scripted agents and faked Linear / Jira APIs, not yet on a real workspace.</div>
 </section>
 
-<!-- 8. Review agent -->
+<section class="slide rre" data-title="Feature agent: reward, RL, evaluation">
+  <div class="kicker"><span class="tag t-fix">Agent 3</span> Feature agent · reward, RL, evaluation</div>
+  <h2>The fix agent's reward core, plus a test-quality bonus and fairness guards</h2>
+  <div class="grid g3">
+    <div class="card fix"><h3>Reward</h3><ul>
+      <li><b>same function</b> as fixes: hidden tests decide, partial credit, broken tests and test-infra edits cost</li>
+      <li>the hidden tests are <b>the merged change's own tests</b>; the ticket is the task</li>
+      <li><b>+0.1 tests bonus</b> instead of repro: one of its new tests fails on the base and passes on its patch</li>
+      <li>real PRs, revisions included: merged +1, closed or reverted −1</li>
+      <li>triage and the in-loop review step aren't rewarded (not trained)</li></ul></div>
+    <div class="card train"><h3>Fairness, then RL</h3><ul>
+      <li>a ticket doesn't name the author's functions: <b>interface hints</b> add the signatures the hidden tests call</li>
+      <li><b>solvability filter</b>: instances no attempt solves are dropped; the solve rate feeds the curriculum</li>
+      <li>kept only if a test fails before and passes after</li>
+      <li>trained in <b>the same GRPO batch</b> as bugs: advantages are within an instance's group, so bugs and features never compete for credit</li>
+      <li>same task wording as the web app, repo memory included</li></ul></div>
+    <div class="card"><h3>Evaluation</h3><ul>
+      <li><b>held-out feature instances</b>, repo-disjoint, graded by the change's tests</li>
+      <li>reported <b>separately</b> from bugs, with <b>its own forgetting gate</b> in <code>promote</code></li>
+      <li>in the web app: implemented (new tests fail without it) · unverified · failed</li>
+      <li>not yet measured on a feature benchmark or a real Linear / Jira workspace</li></ul></div>
+  </div>
+  <div class="note">Why share the core: a feature, like a fix, ends as a patch that tests can check. What differs is how fair those tests are to a new implementation, hence the guards.</div>
+</section>
+
 <section class="slide" data-title="Review agent">
-  <div class="kicker"><span class="tag t-rev">Agent 4</span> PR review agent</div>
+  <div class="kicker"><span class="tag t-rev">Agent 4</span> PR review agent · setup</div>
   <h2>Reviews like a careful teammate, in your voice, and approves only what's provably safe</h2>
   <div class="grid g2" style="grid-template-columns: 1.05fr 1fr">
     <div>
@@ -501,31 +608,35 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   </div>
 </section>
 
-<!-- 9. Evaluation -->
-<section class="slide" data-title="Evaluation">
-  <div class="kicker">Evaluation</div>
-  <h2>Every number comes from execution, with the noise measured</h2>
+<section class="slide rre" data-title="Review agent: reward, RL, evaluation">
+  <div class="kicker"><span class="tag t-rev">Agent 4</span> Review agent · reward, RL, evaluation</div>
+  <h2>Its own reward and adapter: catching bugs pays, approving one costs double</h2>
   <div class="grid g3">
-    <div class="card fix"><h3>Grader</h3><ul><li>fresh sandbox, candidate patch, then the hidden <code>test_patch</code></li><li><b>resolved</b> = every FAIL_TO_PASS passes and every PASS_TO_PASS still passes</li><li>the same function scores evals, rejection sampling and the RL reward</li></ul></div>
-    <div class="card"><h3>Noise-aware</h3><ul><li>one sample moves ±3 points on its own: ~1 in 5 instances flips between samples</li><li>decisions use <code>--samples 3</code>+ and paired bootstrap CIs</li><li>e.g. 40 vs 50 steps: −0.5 pts, 95% CI [−4.3, +3.3]: no effect</li></ul></div>
-    <div class="card"><h3>Recorded</h3><ul><li>run database: settings, prompt hash, dataset hash, commit, every episode, cost</li><li>dashboard: accuracy over runs, by difficulty, failure reasons, flipped instances</li><li><code>db compare</code> shows exactly which instances changed</li></ul></div>
+    <div class="card rev"><h3>Reward</h3>
+      <table>
+        <tr><td>buggy PR</td><td>catch it <b>+1</b> · approve it <b>−2</b> · off-target comment −0.15</td></tr>
+        <tr><td>clean PR</td><td>approve <b>+0.5</b> · noise −0.2 each (≤3) · blocking −0.3 more</td></tr>
+        <tr><td>any PR</td><td>bug claim the verifier can't show −0.1</td></tr>
+        <tr><td>real PRs</td><td>code changed +1 · replied +½ · resolved +¼ · ignored −½ (weight 0.3)</td></tr></table>
+      <p style="margin-top:8px">Spraying comments to land a catch doesn't pay; the asymmetry matches what a missed bug costs.</p></div>
+    <div class="card train"><h3>RL</h3><ul>
+      <li><b>4 full reviews per seeded PR</b> through the real review pipeline (tests, checks, verifier) against a fake GitHub: nothing is posted</li>
+      <li>group-relative advantages; trains the reviewer passes' own turns</li>
+      <li>seeded PRs at scale from history: <code>review-cases</code>, Python and JS/TS, a bug kept only if a test catches it, that test held out of the PR</li>
+      <li>its own adapter: the web app's <code>student-review</code></li></ul></div>
+    <div class="card"><h3>Evaluation</h3>
+      <table>
+        <tr><td>recall</td><td><b>5 / 5</b>, all claims verified</td></tr>
+        <tr><td>false approvals</td><td><b>0 / 5</b> · clean approved 5 / 5</td></tr>
+        <tr><td>cost</td><td>$0.91 for 10 PRs (Opus)</td></tr></table>
+      <ul style="margin-top:8px"><li>also: noise on clean PRs, AI tells left, failed reviews</li>
+        <li><b>promote gate</b> on held-out seeded PRs: false approvals stay 0, bounded recall drop and noise rise</li></ul></div>
   </div>
-  <div class="grid g2" style="margin-top:16px">
-    <table><tr><th>Seed set (100)</th><th>Teacher</th><th>Student</th></tr>
-      <tr><td>Resolved</td><td>98%</td><td>85–88% single sample</td></tr>
-      <tr><td>Mean steps</td><td>5.5</td><td>16.6–24</td></tr>
-      <tr><td>Main failure</td><td>-</td><td>partial fixes, then broken passing tests</td></tr></table>
-    <table><tr><th>Review benchmark</th><th>Measures</th></tr>
-      <tr><td>recall</td><td>non-nit comment on the planted bug</td></tr>
-      <tr><td>false approve</td><td>approved a buggy PR (must stay 0)</td></tr>
-      <tr><td>clean noise, voice, cost</td><td>comments per clean PR, AI tells left, $</td></tr></table>
-  </div>
-  <div class="note">Caveat: both sets are near their ceiling (precise issues, docstrings that state the contract). Harder, less-specified instances are the next priority.</div>
+  <div class="note">10 hand-written seeded PRs measure it; <code>review-cases</code> provides training and benchmark sets at scale. Review RL implemented and tested offline, not yet run on a GPU.</div>
 </section>
 
-<!-- 10. Training I -->
 <section class="slide" data-title="Training: data + distillation">
-  <div class="kicker"><span class="tag t-train">Training 1/4</span> Data and distillation</div>
+  <div class="kicker"><span class="tag t-train">Shared training 1/2</span> Data and distillation</div>
   <h2>Spend teacher effort where the student fails</h2>
   <div class="grid g2" style="grid-template-columns: 1fr 1.1fr">
     <div>
@@ -552,9 +663,8 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   </div>
 </section>
 
-<!-- 11. Training II -->
 <section class="slide" data-title="Training: SFT + LoRA + DPO">
-  <div class="kicker"><span class="tag t-train">Training 2/4</span> SFT and DPO on LoRA</div>
+  <div class="kicker"><span class="tag t-train">Shared training 2/2</span> SFT and DPO on LoRA</div>
   <h2>Fine-tune adapters, never the base weights</h2>
   <div class="grid g3">
     <div class="card train"><h3>LoRA (<code>train_lora.py</code>)</h3><ul>
@@ -582,91 +692,16 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   </div>
 </section>
 
-<!-- 12. Training III -->
-<section class="slide" data-title="Training: RL">
-  <div class="kicker"><span class="tag t-train">Training 3/4</span> Reinforcement learning</div>
-  <h2>RL where the student is inconsistent: learning signal lives there</h2>
-  <div class="grid g2" style="grid-template-columns: 1.1fr 1fr">
-    <div>
-      <h3>Shaped reward: hidden tests plus behavior penalties</h3>
-      <div class="formula">r = 1                     if resolved<br>&nbsp;&nbsp;= 0.5 × share of target tests passed   otherwise<br>&nbsp;&nbsp;− 0.5 × share of previously-passing tests broken<br>&nbsp;&nbsp;+ 0.1 if its repro script fails on base, passes on patch<br>&nbsp;&nbsp;− 0.002 × steps &nbsp;− 0.05 × tool-call errors<br>&nbsp;&nbsp;− 1.0 if the patch touches test infra (conftest, CI, ...)</div>
-      <div class="card" style="margin-top:14px"><h3>Rollouts</h3><ul>
-        <li><b>curriculum</b> from post-SFT pass rates: groups with both wins and losses</li>
-        <li><b>dynamic sampling</b>: a group whose rewards all tie gives no gradient, so it's dropped and another drawn</li>
-        <li>same environment, tools and scaffold as inference and eval</li>
-        <li>edits under <code>tests/</code> never reach the grader; hidden tests are applied last</li></ul></div>
-    </div>
-    <div>
-      <div class="card train"><h3>Update: GRPO (DAPO-style)</h3><ul>
-        <li><b>group-relative advantage</b>: each rollout's reward vs. the other 7 on the same instance; no value model or critic (not PPO)</li>
-        <li>asymmetric ratio clip: <code>clip-low 0.2</code>, <code>clip-high 0.28</code>, so rare good tokens can grow</li>
-        <li><b>token-level loss</b>: long episodes aren't diluted</li>
-        <li>advantage clip 5, KL to reference β 0.05, two passes per batch</li>
-        <li>retention anchor on every step, as in SFT</li></ul></div>
-      <div class="card" style="margin-top:14px"><h3>Why this target</h3><p style="margin:0">pass@3 is 96% vs 87% pass@1: the student <i>can</i> solve most instances, just not reliably. RL on exactly those instances turns occasional wins into consistent ones; best-of-3 shows up to 9 points are on the table.</p></div>
-    </div>
-  </div>
-</section>
-
-<!-- 13. Training IV -->
-<section class="slide" data-title="Training: RL for both agents">
-  <div class="kicker"><span class="tag t-train">Training 4/4</span> RL for the coding agent and the review agent</div>
-  <h2>One coding policy for bugs and features; the review agent gets its own reward</h2>
-  <div class="grid g2" style="grid-template-columns: 1fr 1fr">
-    <div class="card train"><h3>Coding agent: bugs + features in one batch</h3><ul>
-      <li><b>feature instances</b> from a repo's merged changes that add code <i>and</i> tests: the ticket is the task, the change's tests are the hidden tests</li>
-      <li>kept only if a test <b>fails before and passes after</b>; the signatures those tests call are in the task, and instances no attempt solves are dropped</li>
-      <li><b>+0.1</b> when its own new test fails without its change</li>
-      <li>its real PRs, off-policy: merged <b>+1</b>, closed or reverted <b>−1</b></li></ul></div>
-    <div class="card rev"><h3>Review agent: its own adapter</h3>
-      <table>
-        <tr><td>buggy PR</td><td>catch the planted bug <b>+1</b> · approve it <b>−2</b> · off-target comment −0.15</td></tr>
-        <tr><td>clean PR</td><td>approve <b>+0.5</b> · noise −0.2 each (≤3) · blocking −0.3</td></tr>
-        <tr><td>any</td><td>bug claim the verifier can't show −0.1</td></tr>
-        <tr><td>real outcomes</td><td>code under it changed +1 · replied +½ · resolved, unchanged +¼ · ignored −½</td></tr>
-      </table>
-      <p style="margin:10px 0 0">4 full reviews per seeded PR, group-relative advantages; trained on the reviewer's own turns. Deployed as its own model; once promoted, the web app's <code>student-review</code>.</p></div>
-  </div>
-  <div class="note">Seeded PRs come from history (<code>review-cases</code>: a bug planted in a change's new lines, kept only if a test catches it). <code>promote</code> switches to a new adapter only after held-out checks. Not yet run on a GPU.</div>
-</section>
-
-<!-- 14. Repo registration and memory -->
-<section class="slide" data-title="Repo registration and memory">
-  <div class="kicker">Repo-specific requirements</div>
-  <h2>Register a repo once: profile it, and give every agent on it the same memory</h2>
-  <div class="flow fix">
-    <div class="s"><b>Register</b>Repositories page, or automatically on the first run or review</div><div class="a">→</div>
-    <div class="s"><b>Profile agent, once</b>checks as commands, written rules, and a map of the repo</div><div class="a">→</div>
-    <div class="s"><b>Install + baseline</b>tools layered into the image; existing violations recorded</div><div class="a">→</div>
-    <div class="s"><b>Memory in every prompt</b>map, your rules, conventions, the notes most related to the task</div><div class="a">→</div>
-    <div class="s"><b>Gate</b>changed files, before vs after; one cleanup try; else no auto-PR</div>
-  </div>
-  <div class="grid g3">
-    <div class="card"><h3>One memory per repo</h3><ul>
-      <li>fixes and features <b>read and add notes</b>; reviews read them too</li>
-      <li>ranked by relevance to the task (same files, then shared words)</li>
-      <li>a <b>merged PR confirms</b> its notes; closed or reverted makes them doubtful; unconfirmed notes expire after 120 days</li></ul></div>
-    <div class="card"><h3>Profiled once, on purpose</h3><ul>
-      <li>no run re-profiles on its own; config changes flag the repo for <b>Refresh</b>; the map follows moved code without one</li>
-      <li><b>your rules</b> saved per repo and take precedence</li>
-      <li>a gate judges a change on violations it <b>adds</b>, compared without line numbers</li></ul></div>
-    <div class="card fix"><h3>Measured</h3><ul><li>real Docker + ruff: old F401 not blamed after a line shift; new F401, F841 and a format break caught; missing tool dropped</li><li>demo repo, first real run: <b>ruff (2 existing), ruff-format (clean), 10 rules</b> from CONTRIBUTING</li></ul></div>
-  </div>
-  <div class="note">The repo map, note ranking and PR outcomes are new and not yet measured on a real repo.</div>
-</section>
-
-<!-- 15. Status -->
 <section class="slide" data-title="Status and next">
   <div class="kicker">Status</div>
   <h2>What's measured, what's built, what's next</h2>
   <div class="grid g3">
     <div class="card fix"><h3>Measured</h3><ul><li>teacher 98%, student 85–88% (≈87% pass@1), best-of-3 91%</li><li>scaffold changes as paired runs (repro gate: partial fixes 10 → 3)</li><li>fix agent on a fresh repo: 6/6 bugs, 6 PRs</li><li>review agent: 5/5 recall, 0 false approvals, $0.09 per PR</li></ul></div>
-    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>review learning loop, earned autonomy, watcher</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory ranked by relevance, confirmed by merged PRs</li><li>RL for features and reviews; promote gate; PR-outcome signals</li><li>JS/TS repos: jest / vitest, eslint / prettier / tsc checks, seeded JS review PRs</li><li>613 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
-    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets</b>: vague issues, multi-file bugs, contracts not in docstrings</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>a real JS repo end to end with a real model; yarn / pnpm lockfiles</li><li>feature agent on a real tracker; a feature benchmark from merged, ticket-linked PRs</li></ul></div>
+    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>review learning loop, earned autonomy, watcher</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory ranked by relevance, confirmed by merged PRs</li><li>RL for features and reviews; promote gate; PR-outcome signals</li><li>JS/TS repos: jest / vitest, eslint / prettier / tsc checks, seeded JS review PRs</li><li>615 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
+    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets</b>: vague issues, multi-file bugs, contracts not in docstrings</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>train the bug-finding agents on planted bugs</li><li>a real JS repo end to end with a real model; yarn / pnpm lockfiles</li><li>feature agent on a real tracker; a feature benchmark from merged, ticket-linked PRs</li></ul></div>
   </div>
   <div class="card dark" style="margin-top:22px"><p class="big" style="color:#fff;margin:0">The bet: execution feedback (hidden tests, reproductions, lint gates) makes every agent decision checkable, and a cheap student trained on exactly where it fails can close most of the gap to the teacher.</p></div>
 </section>
-
 </div>
 <div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div>
 <div id="bar"></div>
