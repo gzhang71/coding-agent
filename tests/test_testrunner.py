@@ -90,3 +90,63 @@ def test_run_and_rerun_in_a_sandbox(tmp_path):
         assert one.passed == {"src/sum.test.js::math sum adds"} and not one.failed
         assert TR.run_ids(env, JEST, ["src/sum.test.js::math sum adds", "src/sum.test.js::math sub subtracts"]) == \
             {"src/sum.test.js::math sum adds": True, "src/sum.test.js::math sub subtracts": False}
+
+
+# ---- step 2: the grader and the web app on a JS repo ----------------------------------------------
+FIX_SUB = ("diff --git a/src/sum.js b/src/sum.js\n--- a/src/sum.js\n+++ b/src/sum.js\n@@ -1,3 +1,3 @@\n"
+           " function sum(a, b) { return a + b; }\n-function sub(a, b) { return a + b; }\n"
+           "+function sub(a, b) { return a - b; }\n module.exports = { sum, sub };\n")
+
+
+@node
+def test_the_grader_flips_fail_to_pass_on_a_js_instance(tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOFIX_SANDBOX", "local")        # the grader uses the default sandbox
+    from coding_agent.grader import grade, validate_instance
+    from coding_agent.schema import Demo
+    js_repo(tmp_path, sub_impl="a + b")
+    d = Demo(instance_id="js-1", repo="jsrepo", base_commit=None, problem_statement="sub adds", test_cmd=JEST,
+             test_patch="", FAIL_TO_PASS=["src/sum.test.js::math sub subtracts"],
+             PASS_TO_PASS=["src/sum.test.js::math sum adds"], patch=FIX_SUB)
+    assert not grade(d, "", tmp_path).resolved
+    g = grade(d, FIX_SUB, tmp_path)
+    assert g.resolved and g.fail_to_pass == {"src/sum.test.js::math sub subtracts": True}
+    assert validate_instance(d, tmp_path) == []
+
+
+@node
+def test_the_web_app_finds_and_fixes_a_js_bug(tmp_path):
+    from coding_agent.policies import ScriptedPolicy
+    from coding_agent.schema import Action
+    from coding_agent.web import jobs as J
+    from test_web import RecordingForge, _wait
+    repo = js_repo(tmp_path, sub_impl="a + b")
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(bare)], check=True)
+
+    class JsFixer(ScriptedPolicy):
+        def reset(self, system, task):
+            self.tasks = task
+            self._steps = [("fix", Action("str_replace", {"path": "src/sum.js", "old_str": "function sub(a, b) { return a + b; }",
+                                                          "new_str": "function sub(a, b) { return a - b; }"})),
+                           ("done", Action("submit", {}))]
+            self._i = 0
+
+    RecordingForge.opened = []
+    runner = J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda m: JsFixer([]),
+                         forge_factory=lambda ref, wd: RecordingForge(ref, wd))
+    job = runner.submit(J.JobConfig(repo_url=str(bare), test_cmd=JEST, analyze=False, auto_pr=True, profile=False))
+    _wait(job)
+    assert job.status == "done", job.error
+    [bug] = job.bugs
+    assert bug.tests == ["src/sum.test.js::math sub subtracts"] and "received 4" in bug.problem_statement
+    assert bug.status == "verified" and bug.verification["targets"] == {"src/sum.test.js::math sub subtracts": True}
+    assert "src/sum.js" in bug.patch and len(RecordingForge.opened) == 1
+
+
+def test_a_js_repo_gets_its_test_command(tmp_path):
+    from coding_agent.web.jobs import DEFAULT_TEST_CMD, detect_test_cmd
+    (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {"vitest": "^3"}}))
+    assert detect_test_cmd(DEFAULT_TEST_CMD, tmp_path) == "npx vitest run"
+    assert detect_test_cmd("npm test -- --ci", tmp_path) is None                   # the user chose one
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    assert detect_test_cmd(DEFAULT_TEST_CMD, tmp_path) is None                     # a Python project too

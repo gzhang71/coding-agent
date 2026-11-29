@@ -202,6 +202,15 @@ For `serve`:
 6. **Open PRs:** it opens a PR per fix after you review it, or automatically for verified fixes.
    If your token can't push to the repo, it pushes to a fork.
 
+**JavaScript / TypeScript repos.** Tests run through one interface for pytest, jest and vitest
+(`testrunner.py`). A repo with a `package.json` that depends on jest or vitest, and no Python
+project files, gets `npx jest` or `npx vitest run` when you leave the default test command. jest
+and vitest write a JSON report, and tests are named `path::full test name`, for example
+`src/sum.test.js::math adds`; a file that fails to load counts as the file. Reruns pass the file
+plus an anchored `-t`. The baseline, verification, the tests check for features, PR reviews and
+the grader's FAIL_TO_PASS / PASS_TO_PASS all use it. JS/TS test files (`*.test.*`, `*.spec.*`,
+`__tests__/`, `test/`) are treated as tests, so bug fixes never ship edits to them.
+
 If the server restarts mid-run, a run that hadn't started, or a single task (a feature, a
 described bug, a ticket, a registration) without an open PR, starts again from the beginning:
 recorded model calls replay from the LLM cache, so the part already done costs nothing. It's
