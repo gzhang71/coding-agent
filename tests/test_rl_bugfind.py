@@ -96,6 +96,16 @@ def test_build_cases_plants_caught_bugs_and_hides_their_tests(repo, case):
     assert all(c["bug"]["line"] != 10 for c in others)                 # x < lo -> x <= lo survives: no case
 
 
+def test_known_failing_skips_tests_in_hidden_files(repo):
+    """A test that already failed but lives in a file the case hides is deleted with it: telling the
+    analyst it's "handled separately" would steer it away from the planted bug's area."""
+    more = repo / "tests" / "test_more.py"
+    more.write_text(more.read_text() + "\n\ndef test_already_broken():\n    assert False\n")
+    subprocess.run(G + ["commit", "-qam", "a failing test"], cwd=repo, check=True)
+    c = next(c for c in BF.build_cases(str(repo), backend="local", max_cases=10) if c["bug"]["function"] == "last_index")
+    assert c["hide"] == ["tests/test_more.py"] and c["known_failing"] == []
+
+
 def test_plant_leaves_no_trace(case):
     with RepoEnv(case["repo"], case["base_sha"], backend="local") as env:
         BF.plant(env, case)
@@ -186,3 +196,16 @@ def test_a_report_about_another_file_isnt_rescued_by_the_repro():
     assert BF.skeptic_reward({"real": True, "confidence": "high"}, False, "planted")[1]["outcome"] == "false alarm"
     real = {"real": True, "reproduced": True, "confidence": "high"}
     assert BF.analyst_reward([{"planted": False, "verdict": real, "repro": "planted"}])[0] == -0.3
+
+
+def test_a_preexisting_repro_overrides_a_text_match():
+    """Another bug two lines from the planted one matches by text, but its reproduction fails on the
+    original code too: it was already there, so it isn't the planted bug."""
+    near = {"title": "last_index divides by ten", "location": "calc/ops.py:7", "description": "", "evidence": ""}
+    assert BF.matches(near, BUG)
+    assert BF.is_planted(near, BUG, "none") and not BF.is_planted(near, BUG, "preexisting")
+    s = BF.summarize([{"analyst": [], "skeptic": [
+        BF.skeptic_reward({"confidence": "high"}, True)[1], BF.skeptic_reward({"confidence": "high"}, False, "preexisting")[1],
+        BF.skeptic_reward({"confidence": "high"}, False)[1], BF.skeptic_reward({"confidence": "low"}, False)[1]]}])
+    assert s["auto_fix_precision_pct"] == 66.7 and s["high_rated_planted_pct"] == 33.3
+    assert s["preexisting_confirmed"] == 1 and s["skeptic_false_alarm_pct"] == 33.3

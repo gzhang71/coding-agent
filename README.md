@@ -448,7 +448,14 @@ The stages, in order:
       `--skeptic-reports` of the reports, as GRPO groups (records tagged `agent: analyst` or
       `skeptic`).
     - **Benchmark:** `--eval` runs each case once and reports recall, reports and unreproduced
-      reports per run, and the skeptic's hit rate, false alarms and auto-fix precision.
+      reports per run, and the skeptic's hit rate, false alarms, pre-existing bugs confirmed and
+      auto-fix precision (real bugs among the reports it rates high). `--details` saves every
+      report, verdict and repro check.
+    - **First run** (Opus, the demo repo's 2 planted cases, `data/bugfind/demo_shop.jsonl`): both
+      planted bugs found and confirmed, 0 false alarms. The 7 other reports were the repo's real
+      pre-existing bugs (shared mutable default, page offset, empty-list crash, the /10 discount),
+      each reproduced on the original code too. Two cases is too few to compare models with; repos
+      with more tests give more cases.
 
 **Promoting a new adapter** (`repo-fix promote`, no model calls). A deployed adapter becomes the
 default only if it passes held-out checks; before this, switching was a hand edit of

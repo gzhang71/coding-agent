@@ -55,7 +55,9 @@ wrong, overstated, or describe intended behaviour.
 
 How to work:
 1. Read the code the report points to and its callers, and check the documented behaviour.
-2. Try to reproduce the bug: write `scratch_repro.py` that shows it, and run it.
+2. Try to reproduce the bug: write `scratch_repro.py` that shows it, and run it. Make it check
+   the expected behaviour (an `assert`, or exit non-zero) so it FAILS while the bug is there and
+   would pass once it's fixed; printing a value isn't enough.
 3. Do not modify the repository's source files or tests; this copy is discarded.
 4. Write your verdict to `scratch_review.json` at the repo root, then call `submit`:
      {"real": true|false,

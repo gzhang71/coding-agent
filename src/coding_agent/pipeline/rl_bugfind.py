@@ -40,8 +40,11 @@ report. Groups whose rewards all tie are dropped. Records use rl-rollouts' forma
 "analyst" or "skeptic", so `train_lora.py --objective pg` trains them.
 
 --eval runs each case once and prints the benchmark: recall (runs that found the planted bug),
-reports and unreproduced reports per run, and the skeptic's hit rate on planted bugs, false alarms
-and precision (planted bugs among the reports it rates high: what auto-fix would act on).
+reports and unreproduced reports per run, and the skeptic's hit rate on planted bugs, false alarms,
+pre-existing bugs it confirmed (reproduced on the original code too), and auto-fix precision: real
+bugs (planted or pre-existing) among the reports it rates high, which is what auto-fix acts on.
+Text matching alone can't tell the planted bug from another real bug next to it; a reproduction
+that fails on the original code too settles it as pre-existing.
 """
 from __future__ import annotations
 
@@ -128,12 +131,13 @@ def build_cases(repo: str, *, rev: str = "HEAD", repo_url: str | None = None, ma
         used.add((f, ln))
         per[f] = per.get(f, 0) + 1
         hide = sorted({t.split("::")[0] for t in caught})
+        known = sorted(t for t in before if t.split("::")[0] not in hide)   # hidden files' tests are gone
         out.append({"id": f"{sha[:8]}-{f}:{ln}", "repo": repo_url or str(path), "base_sha": sha, "test_cmd": test_cmd,
                     "bug": {"path": f, "line": ln, "mutation": name,
                             "function": enclosing_function(texts[f], ln, language(f)),
                             "original": texts[f].splitlines()[ln - 1].strip(), "planted": text.splitlines()[ln - 1].strip()},
                     "edits": [{"path": f, "content": text}], "hide": hide, "hidden_tests": sorted(caught),
-                    "known_failing": sorted(before)})
+                    "known_failing": known})
         print(f"  planted {name} at {f}:{ln} (caught by {len(caught)} test(s) in {', '.join(hide)})", file=sys.stderr)
     return out
 
@@ -186,8 +190,11 @@ def points_elsewhere(finding: dict, bug: dict) -> bool:
 
 
 def is_planted(finding: dict, bug: dict, repro: str) -> bool:
-    """The report is about the planted bug: the text says so, or the skeptic's reproduction showed
-    the planted bug and the report doesn't point at other files."""
+    """The report is about the planted bug: the text says so (unless its reproduction fails on the
+    original code too: then it's another bug nearby, already there), or the skeptic's reproduction
+    showed the planted bug and the report doesn't point at other files."""
+    if repro == "preexisting":
+        return False
     return matches(finding, bug) or (repro == "planted" and not points_elsewhere(finding, bug))
 
 
@@ -292,7 +299,9 @@ def analyst_once(case: dict, s: Settings) -> tuple[list[dict], dict | None]:
 
     trace: list = []
     with _env(case, s) as env:
-        findings = find_bugs(s.policy_factory(), env, test_cmd=case["test_cmd"], known_failing=case.get("known_failing") or [],
+        hidden = set(case.get("hide") or [])         # (older case files listed tests that plant() deletes)
+        known = [t for t in case.get("known_failing") or [] if t.split("::")[0] not in hidden]
+        findings = find_bugs(s.policy_factory(), env, test_cmd=case["test_cmd"], known_failing=known,
                              max_findings=s.max_findings, max_steps=s.analyst_steps, trace=trace)
     return findings, (trace[0] if trace else None)
 
@@ -307,13 +316,15 @@ def skeptic_once(case: dict, finding: dict, s: Settings) -> dict:
                              trace=trace)
         script = find_repro(env)
         planted_rc, planted_out = _run_script(env, script[0]) if script else (-1, "")
-    repro = "none"
+    repro, original_rc, original_out = "none", None, ""
     if script and planted_rc not in (0, -1) and not _TRIVIAL.search(planted_out):
         with _env(case, s, planted=False) as orig:
             orig.sandbox.write_file(script[0], script[1])
             original_rc, original_out = _run_script(orig, script[0])
         repro = classify_repro(planted_rc, planted_out, original_rc, original_out)
-    return {"verdict": verdict, "trace": trace[0] if trace else None, "repro": repro}
+    check = {"script": script[0] if script else None, "planted_rc": planted_rc, "original_rc": original_rc,
+             "planted_tail": planted_out[-300:], "original_tail": (original_out or "")[-300:]}
+    return {"verdict": verdict, "trace": trace[0] if trace else None, "repro": repro, "check": check}
 
 
 def _record(traj: dict, case: dict, agent: str, group_id: str, reward: float, ag: float, ar: float, bd: dict) -> dict:
@@ -338,7 +349,13 @@ def rollout_case(case: dict, s: Settings, *, group_size: int = 4, skeptic_group:
             reviewed.append((f, rv, is_planted(f, case["bug"], rv["repro"])))
         runs.append((trace, reviewed))
 
-    records, stats = [], {"case": case["id"], "analyst": [], "skeptic": []}
+    records, stats = [], {"case": case["id"], "bug": case["bug"], "analyst": [], "skeptic": [], "reports": []}
+    for n, (_, reviewed) in enumerate(runs):         # what was reported and how it was judged, for reading
+        for f, rv, p in reviewed:
+            stats["reports"].append({"run": n, "title": f["title"], "location": f.get("location"), "planted": p,
+                                     "text_match": matches(f, case["bug"]),
+                                     "verdict": {k: rv["verdict"].get(k) for k in ("real", "reproduced", "confidence")},
+                                     "repro": rv["repro"], "check": rv.get("check")})
     scored = []
     for trace, reviewed in runs:
         r, bd = analyst_reward([{"planted": p, "verdict": rv["verdict"], "repro": rv["repro"]} for _, rv, p in reviewed], cfg)
@@ -388,7 +405,10 @@ def summarize(stats: list[dict]) -> dict:
             "skeptic_reviews": len(k),
             "skeptic_hit_pct": pct(sum(x["high"] for x in planted), len(planted)),
             "skeptic_false_alarm_pct": pct(sum(x["outcome"] == "false alarm" for x in other), len(other)),
-            "auto_fix_precision_pct": pct(sum(x["planted"] for x in high), len(high))}
+            "preexisting_confirmed": sum(x["outcome"] == "pre-existing" for x in other),
+            # what auto-fix would act on: real bugs (planted, or shown to exist already) among the high ratings
+            "auto_fix_precision_pct": pct(sum(x["planted"] or x["outcome"] == "pre-existing" for x in high), len(high)),
+            "high_rated_planted_pct": pct(sum(x["planted"] for x in high), len(high))}
 
 
 # ---- CLI -----------------------------------------------------------------------------------------
@@ -428,6 +448,9 @@ def cmd_rl_bugfind_rollouts(a) -> int:
 
     results = pmap(one, cases, a.workers)
     summary = summarize([st for _, st in results])
+    if a.details:
+        Path(a.details).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.details).write_text(json.dumps([st for _, st in results], indent=1, default=str))
     print(json.dumps(summary, indent=1))
     if a.summary:
         Path(a.summary).parent.mkdir(parents=True, exist_ok=True)
@@ -470,6 +493,7 @@ def register(subparsers) -> None:
     r.add_argument("--workers", type=int, default=1)
     r.add_argument("--out", default="runs/rl/bugfind_batch.jsonl")
     r.add_argument("--summary", default=None, help="also write the summary JSON here")
+    r.add_argument("--details", default=None, help="write every report, verdict and repro check here (JSON)")
     r.add_argument("--eval", action="store_true", help="benchmark: one run per case, no batch")
     r.add_argument("--yes", action="store_true", help="actually run (calls the model)")
     r.set_defaults(fn=cmd_rl_bugfind_rollouts)
