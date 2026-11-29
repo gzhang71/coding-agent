@@ -18,6 +18,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..fsutil import atomic_write_text
+
 from .forge import ForgeError, RepoRef, parse_pr_url
 
 DEFAULTS = {"enabled": False, "interval": 300, "repos": [], "mode": "draft", "model": "claude-opus-5-5",
@@ -40,10 +42,7 @@ class Watcher:
         return {**DEFAULTS, "seen": {}, "log": [], "last_poll": None, **d}
 
     def _put(self, d: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, indent=1))
-        tmp.replace(self.path)
+        atomic_write_text(self.path, json.dumps(d, indent=1))
 
     def configure(self, new: dict) -> dict:
         with self.lock:

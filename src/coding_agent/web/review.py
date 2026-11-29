@@ -43,6 +43,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..fsutil import atomic_write_text
 from .. import llm_cache
 from ..agent import run_agent
 from ..env import RepoEnv
@@ -234,9 +235,7 @@ class ReviewStore:
         with self.lock:
             d = self.dir(r)
             d.mkdir(parents=True, exist_ok=True)
-            tmp = d / "review.json.tmp"
-            tmp.write_text(json.dumps(r.to_dict(), default=list))
-            tmp.replace(d / "review.json")
+            atomic_write_text(d / "review.json", json.dumps(r.to_dict(), default=list))
 
     def create(self, cfg: ReviewConfig) -> Review:
         r = Review(id=time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6], config=cfg)

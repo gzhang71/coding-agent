@@ -27,6 +27,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
+from ..fsutil import atomic_write_text
 from ..agent import run_agent
 from ..env import is_test_path
 from ..env import RepoEnv
@@ -131,10 +132,7 @@ class ProfileStore:
             return None
 
     def put(self, slug: str, profile: dict) -> None:
-        p = self._path(slug)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(profile, indent=1))
-        tmp.replace(p)
+        atomic_write_text(self._path(slug), json.dumps(profile, indent=1))
 
 
 # ---- agent -------------------------------------------------------------------------------------

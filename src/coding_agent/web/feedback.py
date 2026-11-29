@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..fsutil import atomic_write_text
+
 MAX_HISTORY, MAX_DROPPED = 50, 20
 
 
@@ -60,10 +62,7 @@ class FeedbackStore:
         return d
 
     def _put(self, d: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, indent=1))
-        tmp.replace(self.path)
+        atomic_write_text(self.path, json.dumps(d, indent=1))
 
     def repo(self, slug: str) -> dict:
         r = self.get()["repos"].get(slug) or {}

@@ -60,6 +60,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..fsutil import atomic_write_text
 from ..agent import feature_task, run_agent
 from ..env import RepoEnv, is_test_path, split_patch  # noqa: F401 - re-exported for callers and tests
 from ..pipeline.parallel import pmap
@@ -303,9 +304,7 @@ class JobStore:
         with self.lock:
             d = self.dir(job)
             d.mkdir(parents=True, exist_ok=True)
-            tmp = d / "job.json.tmp"
-            tmp.write_text(json.dumps(job.to_dict(), default=list))
-            tmp.replace(d / "job.json")
+            atomic_write_text(d / "job.json", json.dumps(job.to_dict(), default=list))
 
     def create(self, cfg: JobConfig) -> Job:
         job = Job(id=time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6], config=cfg)

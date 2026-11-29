@@ -22,6 +22,8 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from ..fsutil import atomic_write_text
 from typing import Any
 
 from .profile import ProfileStore, conventions_text
@@ -94,9 +96,7 @@ class RepoRegistry:
             self.repos[rec.slug] = rec
             d = self.dir(rec.slug)
             d.mkdir(parents=True, exist_ok=True)
-            tmp = d / "repo.json.tmp"
-            tmp.write_text(json.dumps(asdict(rec), indent=1))
-            tmp.replace(d / "repo.json")
+            atomic_write_text(d / "repo.json", json.dumps(asdict(rec), indent=1))
 
     def get(self, slug: str) -> RepoRecord | None:
         return self.repos.get(slug)
@@ -148,9 +148,7 @@ class RepoRegistry:
     def _write_notes(self, slug: str, notes: list[dict]) -> None:
         d = self.dir(slug)
         d.mkdir(parents=True, exist_ok=True)
-        tmp = d / "memory.json.tmp"
-        tmp.write_text(json.dumps({"notes": notes[-MAX_NOTES:]}, indent=1))
-        tmp.replace(d / "memory.json")
+        atomic_write_text(d / "memory.json", json.dumps({"notes": notes[-MAX_NOTES:]}, indent=1))
 
     def add_notes(self, slug: str, notes: list[dict]) -> None:
         notes = [n for n in notes if n.get("text")]

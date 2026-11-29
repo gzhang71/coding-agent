@@ -15,6 +15,8 @@ import statistics
 import time
 from pathlib import Path
 
+from ..fsutil import atomic_write_text
+
 MAX_SAMPLES = 25
 
 DEFAULT_NOTES = """Short and direct, like a busy engineer. Plain sentences.
@@ -60,10 +62,7 @@ class VoiceStore:
     def put(self, voice: dict) -> dict:
         voice = {**voice, "samples": [s for s in voice.get("samples", []) if s.strip()][:MAX_SAMPLES]}
         voice["stats"] = stats(voice["samples"])
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(voice, indent=1))
-        tmp.replace(self.path)
+        atomic_write_text(self.path, json.dumps(voice, indent=1))
         return voice
 
 
