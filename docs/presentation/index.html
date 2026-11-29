@@ -101,8 +101,6 @@ td code { white-space: nowrap; }
   border-radius: 10px; padding: 10px 14px; color: #232a5c; line-height: 1.55; }
 .big { font-size: 23px; color: var(--ink2); max-width: 1050px; }
 .hl { background: linear-gradient(transparent 60%, rgba(255,196,80,.45) 60%); padding: 0 2px; color: var(--strong); }
-img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px; width: auto; height: auto; border-radius: 14px;
-  border: 1px solid var(--line); box-shadow: 0 20px 50px -18px rgba(30,40,100,.35); }
 /* cover */
 .slide.cover { justify-content: center; padding: 64px 90px; }
 .slide.cover::after { content: none; }
@@ -126,6 +124,52 @@ img.diagram { display: block; margin: 0 auto; max-width: 100%; max-height: 628px
 .cover .nums div { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .1em; }
 .cover .nums b { display: block; font-size: 40px; letter-spacing: -.03em; text-transform: none; color: var(--strong); margin-bottom: 2px; }
 .cover .foot { position: absolute; left: 90px; bottom: 40px; font: 14px var(--mono); color: var(--muted); }
+/* workflow diagram (built by the script after its slide) */
+.wf-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; margin-bottom: 10px; }
+.wf-head h2 { margin: 0; font-size: 30px; }
+.wf-head p { margin: 0 0 4px; font-size: 15px; color: var(--muted); max-width: 470px; text-align: right; }
+.wf-memword { color: var(--warn); border-bottom: 1.5px dashed var(--warn); cursor: help; outline: none; }
+.wf { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; --mem: #b26a00; --mem-t: rgba(230,150,20,.10); }
+.wf-band { position: relative; display: grid; grid-template-columns: 150px 1fr; gap: 10px; align-items: center; border-radius: 14px;
+  padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--c) 28%, transparent); background: color-mix(in srgb, var(--c) 6%, rgba(255,255,255,.6)); }
+.wf-band.reg { --c: var(--mem); grid-template-columns: 150px 118px 1fr; }
+.wf-band.fix { --c: var(--fix); } .wf-band.rev { --c: var(--rev); } .wf-band.train { --c: var(--train); }
+.wf-label h4 { margin: 0; font-size: 15px; color: var(--c); letter-spacing: -.01em; }
+.wf-label p { margin: 2px 0 0; font-size: 11px; line-height: 1.3; color: var(--muted); }
+.wf-input { margin-top: 5px; border: 1.5px dashed color-mix(in srgb, var(--c) 55%, transparent); border-radius: 12px; padding: 5px 9px;
+  font-size: 10.5px; line-height: 1.3; color: var(--ink2); background: rgba(255,255,255,.75); }
+.wf-input b { display: block; font-size: 11.5px; color: var(--strong); }
+.wf-band.reg .wf-input { margin: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: center; border-radius: 40px; text-align: center; }
+.wf-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wf-steps { display: flex; align-items: stretch; min-width: 0; }
+.wf-step { position: relative; flex: 1 1 0; min-width: 0; background: #fff; border: 1px solid color-mix(in srgb, var(--c) 30%, transparent);
+  border-radius: 10px; padding: 7px 8px 7px; font-size: 10.5px; line-height: 1.28; color: var(--ink2);
+  box-shadow: 0 2px 6px -3px rgba(30,40,100,.18); transition: transform .2s, box-shadow .2s, border-color .2s, opacity .25s; }
+.wf-step::before { content: ""; position: absolute; left: 8px; right: 8px; top: 0; height: 3px; border-radius: 0 0 3px 3px; background: var(--c); }
+.wf-step i { position: absolute; right: 7px; top: 6px; font: 700 10px var(--mono); font-style: normal; color: color-mix(in srgb, var(--c) 70%, transparent); }
+.wf-step b { display: block; font-size: 12.5px; color: var(--strong); margin: 1px 14px 2px 0; letter-spacing: -.01em; }
+.wf-step:hover { transform: translateY(-2px); box-shadow: 0 10px 22px -10px var(--c); border-color: var(--c); z-index: 1; }
+.wf-step.mem { --c: var(--mem); background: linear-gradient(180deg, #fff, var(--mem-t)); }
+.wf-arrow { flex: 0 0 14px; position: relative; }
+.wf-arrow::before { content: ""; position: absolute; left: 1px; right: 3px; top: 50%; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--c), transparent); background-size: 200% 100%; animation: flowline 1.6s linear infinite; }
+.wf-arrow::after { content: ""; position: absolute; right: 0; top: calc(50% - 4px); border: 4px solid transparent; border-left: 5px solid var(--c); border-right: 0; }
+.wf-memory { flex: 2.4 1 0; min-width: 0; border-radius: 12px; padding: 7px 12px; color: #fff; font-size: 10.5px; line-height: 1.32; outline: none; cursor: help;
+  background: linear-gradient(135deg, #c27a06, #9a5400); box-shadow: 0 8px 20px -10px rgba(160,90,0,.6); transition: box-shadow .25s, transform .25s; }
+.wf-memory b { display: block; font-size: 15px; margin-bottom: 2px; color: #fff; }
+.wf-memory span { display: block; color: #fff3dd; }
+.wf-memory:hover, .wf-memory:focus { transform: translateY(-2px); box-shadow: 0 0 0 3px rgba(230,150,20,.3), 0 12px 26px -10px rgba(160,90,0,.7); }
+.wf-loop { font-size: 10.5px; color: var(--c); font-weight: 600; padding-left: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-loop span { display: inline-block; margin-right: 6px; font-size: 13px; animation: spin 6s linear infinite; }
+.wf.show-mem .wf-step { opacity: .35; }
+.wf.show-mem .wf-step.mem, .wf.show-mem .wf-step.writes { opacity: 1; border-color: var(--mem); box-shadow: 0 0 0 3px rgba(230,150,20,.28); }
+.wf.show-mem .wf-band.reg .wf-step { opacity: 1; }
+.wf-shared-title { font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 2px 0 -3px 2px; }
+.wf-shared { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.wf-base { border-radius: 12px; padding: 8px 12px; background: linear-gradient(135deg, #1d2240, #2c3366); color: #cfd4ee; font-size: 10.5px; line-height: 1.32;
+  box-shadow: 0 8px 20px -12px rgba(20,25,70,.6); }
+.wf-base b { display: block; color: #fff; font-size: 13.5px; margin-bottom: 1px; }
+.wf-base span { display: block; }
 /* chrome */
 #bar { position: fixed; left: 0; bottom: 0; height: 3px; background: var(--grad); box-shadow: 0 0 10px rgba(90,100,220,.45); transition: width .45s cubic-bezier(.2,.8,.2,1); z-index: 5; }
 #nav { position: fixed; right: 18px; bottom: 14px; display: flex; gap: 8px; align-items: center; font: 13px var(--mono); color: var(--ink2); z-index: 5; }
@@ -235,10 +279,99 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
 </section>
 
 <!-- 3. Workflow -->
-<section class="slide" data-title="Workflow" style="padding:30px 40px 44px">
-  <div class="kicker">Workflow</div>
-  <img class="diagram" src="workflow.jpg" alt="Workflow: register a repo once (clone, profile, repo memory); a coding loop (bugs, tickets, features) and a review loop that both read the memory; an evaluate and train loop with RL for both agents; over a shared agent runtime, Docker sandbox and LLM-cached models">
+<section class="slide" data-title="Workflow" style="padding:34px 40px 40px">
+  <div class="wf-head"><div><div class="kicker">Workflow</div><h2>How the pieces fit</h2></div>
+    <p>Each repo is profiled once; its <b class="wf-memword" tabindex="0">memory</b> is shared by the coding and review loops</p></div>
+  <div id="wf" class="wf" aria-label="Workflow diagram"></div>
 </section>
+<script>
+/* The workflow diagram, built from data (it used to be workflow.jpg). Edit WF to change it. */
+(() => {
+  const WF = {
+    register: {
+      title: "Register once", sub: "Repositories page, or the first run or review on a repo", input: ["Repo URL", "or local path"],
+      steps: [["Clone + image", "deps installed once, cached by dependency hash"],
+              ["Profile agent", "runs once: checks, rules and a map of the repo"],
+              ["Baseline checks", "existing violations recorded, never blamed"]],
+      memory: ["profile: repo map + conventions (checks, rules, your rules)",
+               "notes from finished runs: what changed, what broke, review flags, dismissed findings",
+               "read by the coding, analysis and review agents · you can delete a wrong note"]},
+    lanes: [
+      {cls: "fix", title: "Coding loop", input: ["Repo + one of:", "bug description, Linear / Jira ticket, or none: find bugs"],
+       steps: [["Repo memory", "map, conventions, notes", "mem"], ["Task", "failing tests, analyst, your bug, or a ticket"],
+               ["Coding agent", "one policy for fixes and features, sandboxed"], ["Check gate", "no new lint violations; one cleanup try"],
+               ["Verify", "suite vs baseline; new tests must fail without the change"],
+               ["Review agent", "features: a second agent rates risk, can stop auto-PR"],
+               ["PR + ticket", "comment, move to review; notes go to memory", "mem-write"]],
+       loop: "a fix or feature per PR, each from the original commit; the ticket hears about it"},
+      {cls: "rev", title: "Review loop", input: ["PR URL", "or the watcher: review requests, new commits"],
+       steps: [["Fetch PR + context", "files, CI, discussion, linked issues, history"], ["Repo memory", "map, conventions, notes", "mem"],
+               ["Signals", "CI (base-aware), tests base vs PR, coverage, lint gate"],
+               ["Reviewer agent", "one pass, or correctness / tests / security passes"],
+               ["Verify claims", "each bug claim reproduced; unconfirmed → question"],
+               ["Your voice", "AI-tell check, editor rewrite"], ["Decide + post", "10 hard rules + earned trust → approve or comment"]],
+       loop: "learning: your edits → voice samples · dropped comments → “don't flag this” · unchanged drafts → trust"},
+      {cls: "train", title: "Evaluate + train", input: ["demos + seed set,", "feature instances from ticket PRs, seeded PRs"],
+       steps: [["Split + evaluate", "repo-disjoint frozen test; hidden-test grader"], ["Runs + dashboard", "every episode, pass rate, usage and cost"],
+               ["Difficulty weights", "pass rate p → gap / learning / mastered"],
+               ["Teacher data", "rejection-sampled distill, on-policy relabel, augment"],
+               ["SFT on LoRA", "r 64, α 128, all-linear; weight max(0.2, 1 − p)"], ["DPO", "teacher vs student pairs, β 0.1"],
+               ["RL (GRPO)", "coding: bugs + features · review: PRs + outcomes"]],
+       loop: "next round: new pass rates and curriculum · trained adapters serve the coding agent and the review agent"}],
+    shared: [["Agent runtime", "run_agent loop · one action space for all", "bash, view_file, str_replace, create_file, search, run_tests, submit"],
+             ["Docker sandbox", "private repo copy, baseline commit · --network none", "4 GB · 256 processes · 2 CPUs · no-new-privileges · Node + Python"],
+             ["Models through the LLM cache", "teacher: Claude Opus 5.5 · student: 30B MoE on Fireworks", "replayed calls are free · observations normalised for paired runs"]],
+  };
+  const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+  const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const step = (n, [title, desc, kind]) => {
+    const s = el("div", "wf-step" + (kind === "mem" ? " mem" : "") + (kind === "mem-write" ? " writes" : ""));
+    s.append(el("i", "", n), el("b", "", esc(title)), el("span", "", esc(desc)));
+    return s;
+  };
+  const row = (steps, start = 1) => {
+    const r = el("div", "wf-steps");
+    steps.forEach((st, k) => { if (k) r.append(el("div", "wf-arrow")); r.append(step(start + k, st)); });
+    return r;
+  };
+  const root = document.getElementById("wf");
+
+  const reg = el("div", "wf-band reg");
+  const rl = el("div", "wf-label");
+  rl.append(el("h4", "", WF.register.title), el("p", "", esc(WF.register.sub)));
+  const rin = el("div", "wf-input", `<b>${esc(WF.register.input[0])}</b>${esc(WF.register.input[1])}`);
+  const rs = row(WF.register.steps);
+  rs.append(el("div", "wf-arrow"));
+  const mem = el("div", "wf-memory", "<b>Repo memory</b>" + WF.register.memory.map(l => `<span>${esc(l)}</span>`).join(""));
+  mem.tabIndex = 0;
+  rs.append(mem);
+  reg.append(rl, rin, rs);
+  root.append(reg);
+
+  WF.lanes.forEach(L => {
+    const lane = el("div", `wf-band lane ${L.cls}`);
+    const lab = el("div", "wf-label");
+    lab.append(el("h4", "", esc(L.title)));
+    const inp = el("div", "wf-input", `<b>${esc(L.input[0])}</b>${esc(L.input[1])}`);
+    const body = el("div", "wf-body");
+    body.append(row(L.steps), el("div", "wf-loop", `<span>↺</span>${esc(L.loop)}`));
+    lab.append(inp);
+    lane.append(lab, body);
+    root.append(lane);
+  });
+
+  const sh = el("div", "wf-shared");
+  WF.shared.forEach(([a, b, c]) => sh.append(el("div", "wf-base", `<b>${esc(a)}</b><span>${esc(b)}</span><span>${esc(c)}</span>`)));
+  root.append(el("div", "wf-shared-title", "Shared by every loop"), sh);
+
+  // point at memory: light up every step that reads or writes it
+  const on = v => root.classList.toggle("show-mem", v);
+  [mem, document.querySelector(".wf-memword")].forEach(t => {
+    t.addEventListener("mouseenter", () => on(true)); t.addEventListener("mouseleave", () => on(false));
+    t.addEventListener("focus", () => on(true)); t.addEventListener("blur", () => on(false));
+  });
+})();
+</script>
 
 <!-- 4. Sandbox -->
 <section class="slide" data-title="Sandbox">
@@ -547,7 +680,7 @@ if (new URLSearchParams(location.search).has("static")) document.body.classList.
 const N = slides.length, $ = id => document.getElementById(id);
 let i = Math.min(Math.max((parseInt(location.hash.slice(1)) || 1) - 1, 0), N - 1);
 // number the slides, and mark the pieces that animate in, in reading order
-const PIECES = ".kicker, h1, h2, .grid > *, .flow > .s, .flow > .a, .card, .stat, table, .formula, img.diagram, .note, .big";
+const PIECES = ".kicker, h1, h2, .grid > *, .flow > .s, .flow > .a, .card, .stat, table, .formula, .wf-head, .wf-band, .wf-shared-title, .wf-base, .note, .big";
 slides.forEach((el, k) => {
   if (k) el.dataset.n = String(k).padStart(2, "0") + " / " + String(N - 1).padStart(2, "0");
   let d = 0;
