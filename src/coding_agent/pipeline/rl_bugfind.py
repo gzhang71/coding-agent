@@ -97,8 +97,12 @@ def source_files(repo: Path, rev: str) -> list[str]:
 
 def build_cases(repo: str, *, rev: str = "HEAD", repo_url: str | None = None, max_cases: int = 20,
                 per_file: int = 2, max_tries: int = 200, test_cmd: str | None = None, backend: str = "auto",
-                image: str | None = None, seed: int = 0, tester=run_tests) -> list[dict]:
-    """Planted-bug cases at `rev`: one caught mutation each, its catching test files to be hidden."""
+                image: str | None = None, seed: int = 0, tester=run_tests, max_caught: int | None = None) -> list[dict]:
+    """Planted-bug cases at `rev`: one caught mutation each, its catching test files to be hidden.
+
+    `max_caught` skips mutations more than that many tests catch: a bug that breaks most of the
+    suite (every `Cart.add` raising) is found by any smoke run, so a hard set wants the subtle ones.
+    """
     from ..testrunner import detect
 
     path = Path(repo).resolve()
@@ -126,7 +130,7 @@ def build_cases(repo: str, *, rev: str = "HEAD", repo_url: str | None = None, ma
         tries += 1
         failed = tester(str(path), sha, {f: text}, {f: texts[f]}, test_cmd, backend, **kw)
         caught = (failed or set()) - before
-        if not caught:
+        if not caught or (max_caught is not None and len(caught) > max_caught):
             continue
         used.add((f, ln))
         per[f] = per.get(f, 0) + 1
@@ -418,7 +422,8 @@ def load_cases(path: str) -> list[dict]:
 
 def cmd_bugfind_cases(a) -> int:
     cases = build_cases(a.repo, rev=a.rev, repo_url=a.repo_url, max_cases=a.max_cases, per_file=a.per_file,
-                        max_tries=a.max_tries, test_cmd=a.test_cmd, backend=a.backend, image=a.image, seed=a.seed)
+                        max_tries=a.max_tries, test_cmd=a.test_cmd, backend=a.backend, image=a.image, seed=a.seed,
+                        max_caught=a.max_caught)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases))
     print(f"wrote {len(cases)} planted-bug case(s) to {a.out}")
@@ -480,6 +485,8 @@ def register(subparsers) -> None:
     c.add_argument("--backend", default="auto")
     c.add_argument("--image", default=None)
     c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--max-caught", type=int, default=None,
+                   help="skip mutations caught by more tests than this (keeps the subtle ones)")
     c.set_defaults(fn=cmd_bugfind_cases)
 
     r = subparsers.add_parser("rl-bugfind-rollouts", help="RL batches (or --eval: a benchmark) for the bug-finding agents")

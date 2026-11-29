@@ -96,6 +96,14 @@ def test_build_cases_plants_caught_bugs_and_hides_their_tests(repo, case):
     assert all(c["bug"]["line"] != 10 for c in others)                 # x < lo -> x <= lo survives: no case
 
 
+def test_max_caught_skips_bugs_many_tests_catch(repo):
+    every = BF.build_cases(str(repo), backend="local", max_cases=10)
+    assert every and BF.build_cases(str(repo), backend="local", max_cases=10, max_caught=0) == []
+    most = max(len(c["hidden_tests"]) for c in every)
+    kept = BF.build_cases(str(repo), backend="local", max_cases=10, max_caught=most - 1)
+    assert all(len(c["hidden_tests"]) < most for c in kept)
+
+
 def test_known_failing_skips_tests_in_hidden_files(repo):
     """A test that already failed but lives in a file the case hides is deleted with it: telling the
     analyst it's "handled separately" would steer it away from the planted bug's area."""
