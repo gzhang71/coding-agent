@@ -455,6 +455,10 @@ def cmd_rl_bugfind_rollouts(a) -> int:
     if a.summary:
         Path(a.summary).parent.mkdir(parents=True, exist_ok=True)
         Path(a.summary).write_text(json.dumps(summary, indent=1))
+    if a.eval:
+        from ..rundb import bugfind_rows, record_bench_from_args
+        rows, metrics = bugfind_rows([st for _, st in results], summary)
+        record_bench_from_args(a, "bugfind", rows, metrics, None, label=a.label or f"bugfind {a.model}", dataset=a.cases)
     if not a.eval:
         records = [r for recs, _ in results for r in recs]
         write_batch(records, a.out)
@@ -496,4 +500,7 @@ def register(subparsers) -> None:
     r.add_argument("--details", default=None, help="write every report, verdict and repro check here (JSON)")
     r.add_argument("--eval", action="store_true", help="benchmark: one run per case, no batch")
     r.add_argument("--yes", action="store_true", help="actually run (calls the model)")
+    r.add_argument("--label", default=None, help="--eval: the run's label in the run database")
+    from ..rundb import add_experiment_args
+    add_experiment_args(r)
     r.set_defaults(fn=cmd_rl_bugfind_rollouts)

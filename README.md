@@ -328,7 +328,33 @@ repo-fix db import old.jsonl --label ...       # bring in results from before th
 ```
 
 **Backtest dashboard.** Every `eval` rewrites `runs/dashboard.html`: one self-contained page, no
-external resources, light and dark themes. It shows:
+external resources, light and dark themes.
+
+It has one tab per agent: fix, feature, bug-finding, review and triage. Each tab shows that agent
+against its own baseline:
+- **Tiles:** the baseline, the current run, the change since the baseline, a teacher reference,
+  and the agent's own numbers (review: recall, false approvals, noise, cost; bug-finding: recall,
+  skeptic hit rate, false alarms, auto-fix precision).
+- **Accuracy across experiments:** kept changes are joined from the baseline, rejected ones are
+  hollow, and re-measurements are gray.
+- **What each kept change did, by module:** each step on the path from the baseline to the current
+  run is measured against the run before it and credited to the module it changed, with a paired
+  95% bootstrap interval. The steps add up to current − baseline. Intervals that overlap zero are
+  noise: decide those with more samples.
+- **Experiment history:** every run with its module, change, parent, size, accuracy, change vs
+  parent, flips, and whether it was kept.
+- **Agents without runs:** they show the command that makes a baseline. With only a baseline, the
+  tab lists each case instead of charts.
+
+**Recording what a run changed.** Each run records its agent, the module and change it tests, the
+run it's compared with, and whether the change was kept:
+- `eval`, `review-bench` and `rl-bugfind-rollouts --eval` take `--agent --module --change --parent
+  --adopted` and record themselves in the run database.
+- Older runs can be annotated with `repo-fix db tag`. `repo-fix db tag --from docs/experiments.json`
+  applies the fix agent's history so far.
+- `repo-fix db import-bench review|bugfind FILE` imports earlier benchmark results.
+
+Below the tabs, the fix agent's latest run in detail:
 - **Headline tiles:** latest accuracy and change vs the previous comparable run, steps, API calls, cost.
 - **Charts:** accuracy across runs, accuracy by difficulty, and why the failures failed (gave up,
   ran out of steps, partial fix, broke a passing test, ...).

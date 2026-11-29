@@ -12,6 +12,17 @@
   repo-fix db compare <run-a> <run-b>                # per-instance flips between two runs
   repo-fix db import runs/baseline/student.jsonl --model ... --label ...
   repo-fix db export <run> --what results|episodes --out file.jsonl
+  repo-fix db tag <run> --agent fix --module "submit gate" --change "repro-only gate" --parent <run> --adopted yes
+  repo-fix db tag --from docs/experiments.json       # apply many tags (the experiment history)
+  repo-fix db import-bench review runs/review_bench/opus-v1/results.json --label ...
+  repo-fix db import-bench bugfind runs/bugfind/x_details.json --label ...
+
+Experiments. Every run belongs to an agent (fix, feature, bugfind, review, triage) and can say what
+it changed: the module, a one-line change, the run it's compared with (parent_run), and whether
+the change was kept (adopted 1) or rejected (0); a baseline has adopted 1 and no parent. The
+backtest dashboard follows these links to draw each agent's history and attribute its accuracy
+change to modules. Review and bug-finding benchmark runs are stored like evals: one result row
+per case (resolved = the case went right) and the benchmark's own numbers in `metrics`.
 
 `eval` writes here automatically (default runs/repofix.sqlite, or $REPOFIX_DB; --no-db to skip).
 Run ids can be abbreviated to any unique prefix, or "latest".
@@ -97,6 +108,11 @@ CREATE TABLE IF NOT EXISTS instances (
 CREATE INDEX IF NOT EXISTS results_instance ON results(instance_id);
 """
 
+# columns added after the first schema: (name, type); added on open when missing
+RUN_EXTRA_COLS = (("agent", "TEXT"), ("module", "TEXT"), ("change", "TEXT"), ("parent_run", "TEXT"),
+                  ("adopted", "INTEGER"), ("metrics", "TEXT"))
+AGENTS = ("fix", "feature", "bugfind", "review", "triage")
+
 RESULT_COLS = ("difficulty", "resolved", "steps", "submitted", "error", "patch_lines", "f2p_passed", "f2p_total",
                "p2p_broken", "seconds")
 
@@ -140,6 +156,10 @@ class RunDB:
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(SCHEMA)
+            have = {r[1] for r in self.conn.execute("PRAGMA table_info(runs)")}
+            for name, typ in RUN_EXTRA_COLS:
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {typ}")
             self.conn.commit()
 
     def close(self) -> None:
@@ -159,7 +179,9 @@ class RunDB:
                   n_instances: int | None = None, samples: int = 1, best_of: int = 1,
                   temperature: float | None = None, max_steps: int | None = None, sandbox: str | None = None,
                   scaffold: dict | None = None, argv: list[str] | None = None, status: str = "running",
-                  created_at: float | None = None, run_id: str | None = None, record_git: bool = True) -> str:
+                  created_at: float | None = None, run_id: str | None = None, record_git: bool = True,
+                  agent: str | None = None, module: str | None = None, change: str | None = None,
+                  parent_run: str | None = None, adopted: bool | None = None) -> str:
         created = created_at or time.time()
         rid = run_id or f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(created))}-{uuid.uuid4().hex[:6]}"
         commit, dirty = git_state() if record_git else (None, None)
@@ -169,6 +191,46 @@ class RunDB:
                    (rid, created, status, label, kind, model, dataset, file_hash(dataset) if dataset else None,
                     n_instances, samples, best_of, temperature, max_steps, sandbox, _j(scaffold), commit,
                     None if dirty is None else int(dirty), _j(argv)))
+        if any(x is not None for x in (agent, module, change, parent_run, adopted)):
+            self.tag(rid, agent=agent, module=module, change=change, parent_run=parent_run, adopted=adopted)
+        return rid
+
+    def tag(self, ref: str, **fields) -> str:
+        """Set experiment fields on a run: agent, module, change, parent_run (any run ref), adopted
+        (True / False / "none" to clear). Fields left None are unchanged."""
+        rid = self.resolve(ref)
+        sets, vals = [], []
+        for k, v in fields.items():
+            if k not in {c for c, _ in RUN_EXTRA_COLS} or v is None:
+                continue
+            if k == "agent" and v not in AGENTS:
+                raise KeyError(f"unknown agent {v!r} (one of {', '.join(AGENTS)})")
+            if k == "parent_run":
+                v = None if v == "none" else self.resolve(v)
+            if k == "adopted":
+                v = None if v == "none" else int(bool(v))
+            if k == "metrics":
+                v = _j(v)
+            sets.append(f"{k}=?")
+            vals.append(v)
+        if sets:
+            self._exec(f"UPDATE runs SET {', '.join(sets)} WHERE run_id=?", (*vals, rid))
+        return rid
+
+    def record_bench(self, *, agent: str, model: str, label: str, dataset: str | None, rows: list[dict],
+                     metrics: dict, accuracy: float | None, cost_usd: float | None = None,
+                     created_at: float | None = None, kind: str | None = None, argv: list[str] | None = None,
+                     record_git: bool = True, **tags) -> str:
+        """A benchmark run for an agent that isn't graded by `eval` (review, bugfind): one result row
+        per case ({"instance_id", "resolved", ...}) and the benchmark's numbers in `metrics`."""
+        kind = kind or ("teacher" if model.startswith(("claude-", "gpt-")) else "student")
+        rid = self.start_run(model=model, kind=kind, dataset=dataset, label=label, n_instances=len(rows),
+                             status="running", created_at=created_at, argv=argv, record_git=record_git, agent=agent,
+                             **tags)
+        for r in rows:
+            self.add_result(rid, r)
+        self._exec("UPDATE runs SET finished_at=?, status='done', summary=?, metrics=?, cost_usd=?, accuracy=? "
+                   "WHERE run_id=?", (created_at or time.time(), _j(metrics), _j(metrics), cost_usd, accuracy, rid))
         return rid
 
     def add_result(self, run_id: str, rec: dict) -> None:
@@ -233,8 +295,9 @@ class RunDB:
 
     def run(self, ref: str) -> dict:
         r = dict(self._rows("SELECT * FROM runs WHERE run_id=?", (self.resolve(ref),))[0])
-        for k in ("scaffold", "argv", "summary", "usage"):
-            r[k] = json.loads(r[k]) if r[k] else None
+        for k in ("scaffold", "argv", "summary", "usage", "metrics"):
+            r[k] = json.loads(r[k]) if r.get(k) else None
+        r["agent"] = r.get("agent") or infer_agent(r)
         return r
 
     def runs(self, limit: int = 50) -> list[dict]:
@@ -264,6 +327,41 @@ class RunDB:
 
 
 # ---- analysis -----------------------------------------------------------------------------------------
+def infer_agent(run: dict) -> str:
+    """Runs recorded before the agent column: feature instances are the feature agent's, the rest fix."""
+    return "feature" if "feature" in (run.get("dataset") or "").lower() else "fix"
+
+
+# ---- benchmark files -> rows ---------------------------------------------------------------------
+def review_rows(results: dict) -> tuple[list[dict], dict, float | None]:
+    """review-bench results.json -> (rows, metrics, cost). A case goes right when a buggy PR's bug is
+    caught and the PR isn't approved, or a clean PR is approved."""
+    rows = []
+    for c in results.get("results") or []:
+        ok = None
+        if not c.get("error") and c.get("status") in ("ready", "posted"):
+            ok = (bool(c.get("caught")) and c.get("event") != "APPROVE") if c.get("kind") == "buggy" \
+                else c.get("event") == "APPROVE"
+        rows.append({"instance_id": c["id"], "resolved": ok, "error": c.get("error"), "difficulty": c.get("kind"),
+                     "caught": c.get("caught"), "event": c.get("event"), "noise": c.get("noise")})
+    summary = results.get("summary") or {}
+    return rows, summary, summary.get("usd")
+
+
+def bugfind_rows(details: list[dict], summary: dict | None = None) -> tuple[list[dict], dict]:
+    """rl-bugfind-rollouts --details -> (rows, metrics). A case goes right when the analyst found the
+    planted bug and the skeptic rated it high."""
+    from .pipeline.rl_bugfind import summarize
+
+    rows = []
+    for st in details:
+        found = any(a.get("found") for a in st.get("analyst") or [])
+        confirmed = any(k.get("planted") and k.get("high") for k in st.get("skeptic") or [])
+        rows.append({"instance_id": st["case"], "resolved": found and confirmed, "difficulty": (st.get("bug") or {}).get("mutation"),
+                     "found": found, "confirmed": confirmed, "reports": len(st.get("reports") or [])})
+    return rows, summary or summarize(details)
+
+
 def per_instance(results: list[dict]) -> dict[str, list[bool]]:
     out: dict[str, list[bool]] = {}
     for r in results:
@@ -368,6 +466,72 @@ def cmd_import(db: RunDB, a) -> int:
     return 0
 
 
+def add_experiment_args(p, agent_default: str | None = None) -> None:
+    """--agent / --module / --change / --parent / --adopted / --no-db on a command that records a run."""
+    g = p.add_argument_group("experiment (recorded in the run database)")
+    g.add_argument("--agent", choices=AGENTS, default=agent_default, help="which agent this run measures")
+    g.add_argument("--module", default=None, help='the part of the agent this run changes, e.g. "submit gate"')
+    g.add_argument("--change", default=None, help="one line: what this run changes")
+    g.add_argument("--parent", default=None, help="the run this one is compared with")
+    g.add_argument("--adopted", choices=["yes", "no"], default=None, help="was the change kept")
+    if not any(o == "--no-db" for act in p._actions for o in act.option_strings):
+        g.add_argument("--no-db", action="store_true", help="don't record this run in the run database")
+
+
+def experiment_tags(a) -> dict:
+    return {"module": getattr(a, "module", None), "change": getattr(a, "change", None),
+            "parent_run": getattr(a, "parent", None),
+            "adopted": {"yes": True, "no": False}.get(getattr(a, "adopted", None) or "")}
+
+
+def record_bench_from_args(a, agent: str, rows: list[dict], metrics: dict, cost: float | None, label: str,
+                           dataset: str | None) -> str | None:
+    """Record a benchmark run unless --no-db; returns the run id."""
+    if getattr(a, "no_db", False):
+        return None
+    graded = [r for r in rows if r.get("resolved") is not None]
+    acc = sum(bool(r["resolved"]) for r in graded) / len(graded) if graded else None
+    db = RunDB(getattr(a, "db", None))
+    try:
+        rid = db.record_bench(agent=agent, model=a.model, label=label, dataset=dataset, rows=rows, metrics=metrics,
+                              accuracy=acc, cost_usd=cost, argv=sys.argv[1:], **experiment_tags(a))
+    finally:
+        db.close()
+    print(f"recorded run {rid} in the run database", file=sys.stderr)
+    return rid
+
+
+def cmd_tag(db: RunDB, a) -> int:
+    items = json.loads(Path(a.from_file).read_text()) if a.from_file else [{
+        "run": a.run, "agent": a.agent, "module": a.module, "change": a.change, "parent": a.parent,
+        "adopted": None if a.adopted is None else {"yes": True, "no": False, "none": "none"}[a.adopted]}]
+    for it in items:
+        if not it.get("run"):
+            raise KeyError("a tag needs a run")
+        rid = db.tag(it["run"], agent=it.get("agent"), module=it.get("module"), change=it.get("change"),
+                     parent_run=it.get("parent"), adopted=it.get("adopted"))
+        print(f"tagged {rid}: " + ", ".join(f"{k}={it[k]!r}" for k in ("agent", "module", "change", "parent", "adopted")
+                                          if it.get(k) is not None))
+    return 0
+
+
+def cmd_import_bench(db: RunDB, a) -> int:
+    data = json.loads(Path(a.file).read_text())
+    if a.agent == "review":
+        rows, metrics, cost = review_rows(data)
+    else:
+        rows, metrics = bugfind_rows(data)
+        cost = None
+    graded = [r for r in rows if r.get("resolved") is not None]
+    acc = sum(bool(r["resolved"]) for r in graded) / len(graded) if graded else None
+    rid = db.record_bench(agent=a.agent, model=a.model, label=a.label or Path(a.file).parent.name, dataset=a.dataset,
+                          rows=rows, metrics=metrics, accuracy=acc, cost_usd=cost, created_at=Path(a.file).stat().st_mtime,
+                          argv=["import-bench", a.agent, a.file], record_git=False, module=a.module, change=a.change,
+                          parent_run=a.parent, adopted={"yes": True, "no": False}.get(a.adopted or ""))
+    print(f"imported {len(rows)} {a.agent} case(s) as run {rid} (accuracy {acc if acc is None else round(acc, 3)})")
+    return 0
+
+
 def cmd_export(db: RunDB, a) -> int:
     rows = db.results(a.run) if a.what == "results" else db.episodes(a.run)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
@@ -390,7 +554,7 @@ def cmd_db(a) -> int:
     db = RunDB(a.db)
     try:
         return {"runs": cmd_runs, "show": cmd_show, "compare": cmd_compare, "import": cmd_import,
-                "export": cmd_export, "delete": cmd_delete}[a.db_cmd](db, a)
+                "export": cmd_export, "delete": cmd_delete, "tag": cmd_tag, "import-bench": cmd_import_bench}[a.db_cmd](db, a)
     except KeyError as e:
         print(f"error: {e.args[0]}", file=sys.stderr)
         return 2
@@ -420,6 +584,24 @@ def register(subparsers) -> None:
     e.add_argument("run")
     e.add_argument("--what", choices=["results", "episodes"], default="results")
     e.add_argument("--out", required=True)
+    t = sub.add_parser("tag", help="say what a run changed: agent, module, change, parent run, kept or not")
+    t.add_argument("run", nargs="?")
+    t.add_argument("--agent", choices=AGENTS)
+    t.add_argument("--module", help='the part of the agent the run changed, e.g. "submit gate"')
+    t.add_argument("--change", help="one line: what changed")
+    t.add_argument("--parent", help="the run this one is compared with ('none' to clear)")
+    t.add_argument("--adopted", choices=["yes", "no", "none"], help="was the change kept")
+    t.add_argument("--from", dest="from_file", help='JSON list of {"run", "agent", "module", "change", "parent", "adopted"}')
+    b = sub.add_parser("import-bench", help="record a review-bench or bug-finding benchmark run")
+    b.add_argument("agent", choices=["review", "bugfind"])
+    b.add_argument("file", help="review-bench results.json, or rl-bugfind-rollouts --details JSON")
+    b.add_argument("--model", required=True)
+    b.add_argument("--label", default=None)
+    b.add_argument("--dataset", default=None)
+    b.add_argument("--module", default=None)
+    b.add_argument("--change", default=None)
+    b.add_argument("--parent", default=None)
+    b.add_argument("--adopted", choices=["yes", "no"], default=None)
     d = sub.add_parser("delete", help="delete a run (dry run unless --yes)")
     d.add_argument("run")
     d.add_argument("--yes", action="store_true")

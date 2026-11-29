@@ -224,6 +224,9 @@ def cmd_review_bench(a) -> int:
                   voice=Path(a.voice) if a.voice else None, workers=a.workers, max_steps=a.max_steps)
     print(json.dumps(s, indent=1))
     print(f"wrote {out / 'summary.md'}")
+    from ..rundb import record_bench_from_args, review_rows
+    rows, metrics, cost = review_rows(json.loads((out / "results.json").read_text()))
+    record_bench_from_args(a, "review", rows, metrics, cost, label=a.label, dataset=a.cases)
     return 0
 
 
@@ -241,4 +244,6 @@ def register(subparsers) -> None:
     s.add_argument("--max-steps", type=int, default=40)
     s.add_argument("--only", help="comma-separated case ids")
     s.add_argument("--yes", action="store_true", help="actually run (calls the model)")
+    from ..rundb import add_experiment_args
+    add_experiment_args(s)
     s.set_defaults(fn=cmd_review_bench)

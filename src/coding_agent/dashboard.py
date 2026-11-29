@@ -4,7 +4,20 @@
   repo-fix dashboard --run <id> --baseline <id> --out path.html
 
 `repo-fix eval` regenerates it after every run (--no-dashboard to skip). The page has no external
-dependencies, so it opens from disk and can be attached or archived as-is. It shows:
+dependencies, so it opens from disk and can be attached or archived as-is.
+
+Per agent (fix, feature, bug-finding, review, triage), from the experiment fields on each run (see
+rundb: agent, module, change, parent_run, adopted):
+  * baseline, current and change; a teacher reference where one was run
+  * accuracy across the agent's runs, kept changes joined, rejected ones hollow
+  * the change each kept experiment made, by module, with a paired 95% bootstrap interval:
+    following parent links from the baseline to the current run, each step's change in accuracy
+    goes to the module it changed, so the steps add up to current - baseline
+  * the experiment history: every run, what it changed, its parent, kept or rejected, flips
+  * the agent's own numbers (review: recall, false approvals, noise; bug-finding: false alarms, ...)
+Agents without a measured run say so, with the command that makes one.
+
+Fix agent, latest run in detail (as before):
   * headline tiles: latest accuracy, change vs the baseline run, steps, API calls, cost
   * accuracy across runs (student / teacher series)
   * accuracy by difficulty, baseline vs latest
@@ -69,6 +82,121 @@ def run_stats(run: dict, results: list[dict]) -> dict:
     }
 
 
+AGENT_INFO = {
+    "fix": {"name": "Fix agent", "metric": "Resolved",
+            "desc": "bugs fixed, graded by hidden tests (mean pass@1; best-of-n runs count the patch it picked)",
+            "how": "repo-fix eval data/demos/seed.jsonl --model student --module ... --change ... --parent <run>"},
+    "feature": {"name": "Feature agent", "metric": "Implemented",
+                "desc": "feature instances whose hidden tests (the merged change's own tests) pass",
+                "how": "repo-fix feature-instances REPO --out F.jsonl, then repo-fix eval F.jsonl --agent feature"},
+    "bugfind": {"name": "Bug-finding agents", "metric": "Found and confirmed",
+                "desc": "cases where the analyst reported the planted bug and the skeptic rated it high",
+                "how": "repo-fix bugfind-cases REPO --out B.jsonl, then repo-fix rl-bugfind-rollouts B.jsonl --eval --yes"},
+    "review": {"name": "Review agent", "metric": "Correct decisions",
+               "desc": "buggy PR: the bug caught and the PR not approved · clean PR: approved",
+               "how": "repo-fix review-bench data/review_bench/CASES.jsonl --yes"},
+    "triage": {"name": "Triage", "metric": "–", "desc": "no benchmark yet: triage only holds a run back when a ticket is vague",
+               "how": None},
+}
+AGENT_METRICS = {   # (key in run.metrics, label, format)
+    "review": [("recall_pct", "Bug recall", "pct"), ("false_approve_pct", "False approvals", "pct"),
+               ("clean_approve_pct", "Clean PRs approved", "pct"), ("clean_noise_per_pr", "Noise per clean PR", "num"),
+               ("usd", "Cost", "usd")],
+    "bugfind": [("recall_pct", "Analyst recall", "pct"), ("skeptic_hit_pct", "Skeptic hit rate", "pct"),
+                ("skeptic_false_alarm_pct", "False alarms", "pct"), ("preexisting_confirmed", "Pre-existing bugs confirmed", "num"),
+                ("auto_fix_precision_pct", "Auto-fix precision", "pct"), ("reports_per_run", "Reports per run", "num")],
+}
+
+
+def _rates(results: list[dict]) -> dict[str, float]:
+    per: dict[str, list[bool]] = defaultdict(list)
+    for r in results:
+        if not r.get("error") and r.get("resolved") is not None:
+            per[r["instance_id"]].append(bool(r["resolved"]))
+    return {i: sum(v) / len(v) for i, v in per.items() if v}
+
+
+def paired_delta(a: list[dict], b: list[dict], iters: int = 2000, seed: int = 0) -> dict | None:
+    """b - a on the instances both ran: mean change, a 95% bootstrap interval over instances, flips."""
+    import random
+
+    ra, rb = _rates(a), _rates(b)
+    common = sorted(set(ra) & set(rb))
+    if not common:
+        return None
+    d = [rb[i] - ra[i] for i in common]
+    rng = random.Random(seed)
+    boots = sorted(sum(rng.choice(d) for _ in d) / len(d) for _ in range(iters))
+    return {"n": len(common), "delta": sum(d) / len(d), "lo": boots[int(0.025 * iters)], "hi": boots[int(0.975 * iters) - 1],
+            "fixed": sum(ra[i] < 0.5 <= rb[i] for i in common), "broken": sum(rb[i] < 0.5 <= ra[i] for i in common)}
+
+
+def _acc(run: dict, results: list[dict]) -> float | None:
+    if run.get("accuracy") is not None:
+        return run["accuracy"]
+    r = _rates(results)
+    return sum(r.values()) / len(r) if r else None
+
+
+def agent_report(agent: str, runs: list[dict], results: dict[str, list[dict]]) -> dict:
+    """Baseline, current, history, module breakdown and own numbers for one agent's runs."""
+    info = AGENT_INFO[agent]
+    mine = sorted((r for r in runs if r.get("agent") == agent), key=lambda r: r.get("created_at") or 0)
+    byid = {r["run_id"]: r for r in mine}
+    hist = []
+    for r in mine:
+        parent = byid.get(r.get("parent_run") or "")
+        pd = paired_delta(results[parent["run_id"]], results[r["run_id"]]) if parent else None
+        hist.append({"run_id": r["run_id"], "label": r.get("label") or r["run_id"], "created_at": r.get("created_at"),
+                     "model": r.get("model"), "kind": r.get("kind"), "n": len(_rates(results[r["run_id"]])),
+                     "samples": r.get("samples") or 1, "best_of": r.get("best_of") or 1,
+                     "accuracy": _acc(r, results[r["run_id"]]), "module": r.get("module"), "change": r.get("change"),
+                     "parent": parent["run_id"] if parent else None,
+                     "parent_label": (parent.get("label") or parent["run_id"]) if parent else None,
+                     "adopted": None if r.get("adopted") is None else bool(r["adopted"]),
+                     "paired": pd, "metrics": r.get("metrics") or None, "cost": r.get("cost_usd")})
+    h = {x["run_id"]: x for x in hist}
+    # the chain: from the newest kept run back to the baseline, along parent links
+    kept = [x for x in hist if x["adopted"]]
+    chain: list[dict] = []
+    if kept:
+        cur, seen = kept[-1], set()
+        while cur and cur["run_id"] not in seen:
+            seen.add(cur["run_id"])
+            chain.append(cur)
+            cur = h.get(cur["parent"] or "")
+        chain.reverse()
+    baseline = chain[0] if chain else (hist[0] if hist else None)
+    current = chain[-1] if chain else (hist[-1] if hist else None)
+    steps = []
+    for prev, x in zip(chain, chain[1:]):
+        if x["accuracy"] is None or prev["accuracy"] is None:
+            continue
+        steps.append({"run_id": x["run_id"], "label": x["label"], "module": x["module"] or "untagged",
+                      "change": x["change"], "delta": x["accuracy"] - prev["accuracy"], "paired": x["paired"]})
+    modules: dict[str, dict] = {}
+    for st in steps:
+        m = modules.setdefault(st["module"], {"module": st["module"], "delta": 0.0, "steps": 0})
+        m["delta"] += st["delta"]
+        m["steps"] += 1
+    rejected = [x for x in hist if x["adopted"] is False]
+    teachers = [x for x in hist if x["kind"] == "teacher" and x not in chain and x["n"] >= (baseline or {}).get("n", 0) * 0.5]
+    for x in hist:
+        x["on_chain"] = x in chain
+    cases = []
+    if current and current["n"] <= 60:            # small benchmarks: show every case of the current run
+        skip = {"run_id", "instance_id", "sample", "resolved", "error", "difficulty", "steps", "submitted",
+                "patch_lines", "f2p_passed", "f2p_total", "p2p_broken", "seconds"}
+        for r in results[current["run_id"]]:
+            cases.append({"id": r["instance_id"], "group": r.get("difficulty"), "ok": r.get("resolved"), "error": r.get("error"),
+                          "detail": {k: v for k, v in r.items() if k not in skip and v is not None}})
+    return {"agent": agent, **info, "runs": hist, "baseline": baseline["run_id"] if baseline else None,
+            "current": current["run_id"] if current else None, "tagged": bool(chain), "steps": steps,
+            "modules": list(modules.values()), "rejected": [x["run_id"] for x in rejected],
+            "teacher": teachers[-1]["run_id"] if teachers and agent in ("fix", "feature") else None,
+            "metric_defs": AGENT_METRICS.get(agent, []), "cases": cases}
+
+
 def previous_comparable(runs: list[dict], latest: dict, results: dict[str, list[dict]]) -> dict | None:
     """The most recent earlier run of the same kind that shares at least half the instances."""
     mine = {r["instance_id"] for r in results[latest["run_id"]]}
@@ -92,6 +220,14 @@ def build_data(db: RunDB, run: str | None = None, baseline: str | None = None, m
         raise ValueError("the run database has no runs yet")
     results = {r["run_id"]: db.results(r["run_id"]) for r in runs}
     runs = [r for r in runs if results[r["run_id"]]]
+    agents = [agent_report(a, [r for r in runs if r["run_id"] != featured or r["status"] in ("done", "imported")], results)
+              for a in AGENT_INFO]
+    # the detail views below are the fix agent's (or the featured run's agent)
+    detail_agent = next(r for r in runs if r["run_id"] == featured)["agent"] if featured else "fix"
+    runs = [r for r in runs if r["agent"] == detail_agent]
+    if not runs:
+        return {"generated_at": time.time(), "db": str(db.path), "agents": agents, "runs": [], "latest": None,
+                "previous": None, "matrix": None, "flips": None, "detail_agent": detail_agent}
     runs.sort(key=lambda r: r["created_at"] or 0)
     latest = next(r for r in runs if r["run_id"] == db.resolve(run)) if run else runs[-1]
     prev = (next(r for r in runs if r["run_id"] == db.resolve(baseline)) if baseline
@@ -129,7 +265,7 @@ def build_data(db: RunDB, run: str | None = None, baseline: str | None = None, m
         flips = {"fixed": c["b_only"], "broken": c["a_only"], "both": len(c["both"]), "neither": len(c["neither"]),
                  "common": c["common"], "prev_mean": c["a_mean"], "latest_mean": c["b_mean"]}
     return {
-        "generated_at": time.time(), "db": str(db.path),
+        "generated_at": time.time(), "db": str(db.path), "agents": agents, "detail_agent": detail_agent,
         "runs": stats, "latest": latest["run_id"], "previous": prev["run_id"] if prev else None,
         "matrix": {"runs": [r["run_id"] for r in shown],
                    "instances": [{"id": i, "difficulty": diff[i], "changed": changed(i)} for i in instances],
@@ -140,9 +276,10 @@ def build_data(db: RunDB, run: str | None = None, baseline: str | None = None, m
 
 def render_html(data: dict) -> str:
     payload = json.dumps(data, default=str).replace("</", "<\\/")
-    latest = next(r for r in data["runs"] if r["run_id"] == data["latest"])
-    title = f"Backtest: {latest['label']}"
-    return TEMPLATE.replace("__TITLE__", html.escape(title)).replace("__DATA__", payload)
+    latest = next((r for r in data["runs"] if r["run_id"] == data["latest"]), None)
+    title = f"Backtest: {latest['label']}" if latest else "Backtest"
+    return (TEMPLATE.replace("__AGENTS_JS__", AGENTS_JS).replace("__TITLE__", html.escape(title))
+            .replace("__DATA__", payload))
 
 
 def write_dashboard(db: RunDB, out: str | Path = DEFAULT_OUT, run: str | None = None,
@@ -197,6 +334,7 @@ TEMPLATE = r"""<!doctype html>
   --seq-0: #f0efec; --seq-1: #b7d3f6; --seq-2: #6da7ec; --seq-3: #2a78d6; --seq-4: #184f95;
   --prev: #86b6ef; --cur: #2a78d6;
   --good: #006300; --bad: #d03b3b; --warn: #fab219;
+  --gain: #2a78d6; --loss: #ec4647;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
@@ -207,6 +345,7 @@ TEMPLATE = r"""<!doctype html>
     --seq-0: #2c2c2a; --seq-1: #104281; --seq-2: #1c5cab; --seq-3: #3987e5; --seq-4: #86b6ef;
     --prev: #184f95; --cur: #3987e5;
     --good: #0ca30c; --bad: #e66767;
+    --gain: #3987e5; --loss: #eb6263;
   }
 }
 :root[data-theme="dark"] {
@@ -217,6 +356,7 @@ TEMPLATE = r"""<!doctype html>
   --seq-0: #2c2c2a; --seq-1: #104281; --seq-2: #1c5cab; --seq-3: #3987e5; --seq-4: #86b6ef;
   --prev: #184f95; --cur: #3987e5;
   --good: #0ca30c; --bad: #e66767;
+  --gain: #3987e5; --loss: #eb6263;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink);
@@ -256,6 +396,21 @@ tr.hl td { background: color-mix(in srgb, var(--series-1) 9%, transparent); }
 #tip strong { font-weight: 650; }
 #tip .row { display: flex; gap: 8px; justify-content: space-between; }
 .matrix-wrap { overflow-x: auto; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0 4px; }
+.tabs button { font: inherit; font-size: 13px; color: var(--ink-2); background: var(--surface); border: 1px solid var(--ring);
+               border-radius: 8px; padding: 6px 12px; cursor: pointer; text-align: left; }
+.tabs button b { display: block; color: var(--ink); font-weight: 600; }
+.tabs button[aria-selected="true"] { border-color: var(--series-1); box-shadow: inset 0 -2px 0 var(--series-1); }
+.agent-head { margin: 14px 0 0; }
+.agent-head h2 { font-size: 18px; }
+.empty { padding: 18px; color: var(--ink-2); }
+.empty code, .agent-head code { font-size: 12px; background: var(--page); border: 1px solid var(--ring); border-radius: 5px; padding: 1px 5px; }
+.status { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--ring); color: var(--ink-2); }
+.status.kept { border-color: var(--gain); color: var(--ink); }
+.status.rejected { border-style: dashed; }
+td.wrap { white-space: normal; min-width: 130px; }
+.detail-head { margin-top: 34px; padding-top: 18px; border-top: 1px solid var(--grid); }
+h2.big { font-size: 17px; }
 .toggle { font: inherit; font-size: 12px; color: var(--ink-2); background: none; border: 1px solid var(--ring);
           border-radius: 6px; padding: 3px 8px; cursor: pointer; }
 </style>
@@ -264,11 +419,16 @@ tr.hl td { background: color-mix(in srgb, var(--series-1) 9%, transparent); }
 <main>
   <header>
     <div>
-      <h1 id="title"></h1>
-      <div class="sub" id="subtitle"></div>
+      <h1>Backtest report</h1>
+      <div class="sub">Each agent against its own baseline: what every experiment changed, and how much each module moved its accuracy.</div>
     </div>
     <div class="sub" id="generated"></div>
   </header>
+  <nav class="tabs" id="agent-tabs" role="tablist" aria-label="Agents"></nav>
+  <div id="agent-panel"></div>
+
+  <div id="detail">
+  <div class="detail-head"><h2 class="big" id="title"></h2><div class="sub" id="subtitle"></div></div>
   <section class="tiles" id="tiles"></section>
 
   <div class="grid2">
@@ -297,12 +457,17 @@ tr.hl td { background: color-mix(in srgb, var(--series-1) 9%, transparent); }
 
   <section class="card"><h2>All runs</h2>
     <div class="scroll"><table id="runs"></table></div></section>
+  </div>
 </main>
 <div id="tip" role="status"></div>
 <script id="data" type="application/json">__DATA__</script>
 <script>
+__AGENTS_JS__
+</script>
+<script>
 (() => {
 const D = JSON.parse(document.getElementById("data").textContent);
+if (!D.latest) { document.getElementById("detail").hidden = true; return; }
 const byId = Object.fromEntries(D.runs.map(r => [r.run_id, r]));
 const L = byId[D.latest], P = D.previous ? byId[D.previous] : null;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -330,7 +495,7 @@ function showTip(ev, title, rows) {
 const hideTip = () => { tip.style.display = "none"; };
 
 // ---- header + tiles ----
-document.getElementById("title").textContent = "Backtest · " + L.label + (L.status === "running" ? " (in progress)" : L.status === "failed" ? " (failed)" : "");
+document.getElementById("title").textContent = "Latest run in detail · " + L.label + (L.status === "running" ? " (in progress)" : L.status === "failed" ? " (failed)" : "");
 document.getElementById("subtitle").textContent = `${L.model} · ${L.kind} · ${L.samples} sample(s) per instance · ${L.commit ? "commit " + L.commit + (L.dirty ? " (uncommitted changes)" : "") : "commit unknown"}`;
 document.getElementById("generated").textContent = "Generated " + fmtTime(D.generated_at);
 const tiles = document.getElementById("tiles");
@@ -533,4 +698,212 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
 </script>
 </body>
 </html>
+"""
+
+
+AGENTS_JS = r"""
+(() => {
+const D = JSON.parse(document.getElementById("data").textContent);
+const A = D.agents || [];
+const $ = id => document.getElementById(id);
+const el = (tag, attrs = {}, text) => { const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+const svgEl = (tag, attrs = {}) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+const pct = (x, d = 1) => x == null ? "–" : (x * 100).toFixed(d) + "%";
+const pts = (x, d = 1) => x == null ? "–" : (x >= 0 ? "+" : "−") + Math.abs(x * 100).toFixed(d) + " pts";
+const day = t => t ? new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) : "–";
+const fmt = (v, f) => v == null ? "–" : f === "pct" ? v.toFixed(1) + "%" : f === "usd" ? "$" + v.toFixed(2) : String(Math.round(v * 100) / 100);
+const tip = $("tip");
+function showTip(ev, title, rows) {
+  tip.replaceChildren(); tip.appendChild(el("div", {}, title)).style.marginBottom = rows.length ? "4px" : "0";
+  for (const [k, v] of rows) { const r = el("div", {class: "row"}); r.appendChild(el("strong", {}, v)); r.appendChild(el("span", {class: "muted"}, k)); tip.appendChild(r); }
+  tip.style.display = "block";
+  const pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + pad, y = ev.clientY + pad;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - pad; if (y + h > innerHeight - 8) y = ev.clientY - h - pad;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+const status = r => r.adopted === true ? (r.parent ? "kept" : "baseline") : r.adopted === false ? "rejected"
+  : r.module === "teacher reference" ? "reference" : r.module === "pilot" ? "pilot" : "measurement";
+
+function tile(k, v, d, cls) {
+  const t = el("div", {class: "tile"}); t.appendChild(el("div", {class: "k"}, k));
+  t.appendChild(el("div", {class: "v"}, v)); if (d) { const x = el("div", {class: "d " + (cls || "")}, d); t.appendChild(x); }
+  return t;
+}
+function card(title, sub) {
+  const c = el("section", {class: "card"}); c.appendChild(el("h2", {}, title));
+  if (sub) c.appendChild(el("div", {class: "sub"}, sub)); return c;
+}
+
+// ---- accuracy across the agent's runs: kept chain joined, rejected hollow, others small and gray ----
+function trend(a, byId) {
+  const base = byId[a.baseline];
+  const runs = a.runs.filter(r => r.accuracy != null && r.status !== "pilot" && r.module !== "teacher reference");
+  const teacher = a.teacher ? byId[a.teacher] : null;
+  const W = 520, H = 220, m = {l: 40, r: 30, t: 14, b: 26};
+  const ys = runs.map(r => r.accuracy).concat(teacher ? [teacher.accuracy] : []);
+  let lo = Math.max(0, Math.floor((Math.min(...ys) - 0.04) * 20) / 20), hi = Math.min(1, Math.ceil((Math.max(...ys) + 0.02) * 20) / 20);
+  if (hi - lo < 0.1) { lo = Math.max(0, hi - 0.1); }
+  const x = i => m.l + (runs.length < 2 ? (W - m.l - m.r) / 2 : i * (W - m.l - m.r) / (runs.length - 1));
+  const y = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b);
+  const svg = svgEl("svg", {viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": a.name + " accuracy across runs"});
+  for (let g = 0; g <= 4; g++) { const v = lo + (hi - lo) * g / 4;
+    svg.appendChild(svgEl("line", {x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: "var(--grid)"}));
+    const t = svgEl("text", {x: m.l - 6, y: y(v) + 4, "text-anchor": "end"}); t.textContent = Math.round(v * 100) + "%"; svg.appendChild(t); }
+  if (teacher) {
+    svg.appendChild(svgEl("line", {x1: m.l, x2: W - m.r, y1: y(teacher.accuracy), y2: y(teacher.accuracy), stroke: "var(--ink-2)", "stroke-dasharray": "4 4", "stroke-width": 1.5}));
+    const t = svgEl("text", {x: W - m.r, y: y(teacher.accuracy) - 5, "text-anchor": "end", class: "lbl"}); t.textContent = "teacher " + pct(teacher.accuracy, 0); svg.appendChild(t);
+  }
+  const idx = Object.fromEntries(runs.map((r, i) => [r.run_id, i]));
+  const chain = runs.filter(r => r.on_chain);
+  if (chain.length > 1) svg.appendChild(svgEl("polyline", {points: chain.map(r => x(idx[r.run_id]) + "," + y(r.accuracy)).join(" "),
+    fill: "none", stroke: "var(--series-1)", "stroke-width": 2}));
+  runs.forEach((r, i) => {
+    const st = status(r), on = r.on_chain;
+    const c = svgEl("circle", {cx: x(i), cy: y(r.accuracy), r: on ? 5 : 4, "stroke-width": 2,
+      fill: on ? "var(--series-1)" : st === "rejected" ? "var(--surface)" : "var(--axis)",
+      stroke: on ? "var(--surface)" : st === "rejected" ? "var(--loss)" : "var(--surface)"});
+    svg.appendChild(c);
+    const hit = svgEl("circle", {cx: x(i), cy: y(r.accuracy), r: 12, fill: "transparent"});
+    hit.addEventListener("mousemove", ev => showTip(ev, r.label, [[a.metric, pct(r.accuracy)], ["status", st],
+      ...(r.module ? [["module", r.module]] : []), ...(r.paired ? [["vs parent", pts(r.paired.delta)]] : []), ["run", r.run_id]]));
+    hit.addEventListener("mouseleave", hideTip); svg.appendChild(hit);
+  });
+  if (base) { const t = svgEl("text", {x: x(idx[base.run_id] ?? 0), y: H - 8, "text-anchor": "middle", class: "lbl"}); t.textContent = "baseline"; svg.appendChild(t); }
+  const cur = byId[a.current];
+  if (cur && cur !== base && idx[cur.run_id] != null) { const t = svgEl("text", {x: x(idx[cur.run_id]), y: H - 8, "text-anchor": "middle", class: "lbl"}); t.textContent = "current"; svg.appendChild(t); }
+  return svg;
+}
+
+// ---- what each kept change did: diverging bars from zero, paired 95% interval as a whisker ----
+function steps(a) {
+  const S = a.steps;
+  const rowH = 36, W = 560, m = {l: 250, r: 56, t: 8, b: 22}, H = m.t + m.b + rowH * S.length;
+  let span = Math.max(0.02, ...S.map(s => Math.abs(s.delta)), ...S.filter(s => s.paired).map(s => Math.max(Math.abs(s.paired.lo), Math.abs(s.paired.hi))));
+  span = Math.ceil(span * 1.3 * 100 / 2) * 2 / 100;     // headroom for the value labels
+  const x = v => m.l + (v + span) / (2 * span) * (W - m.l - m.r);
+  const svg = svgEl("svg", {viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": a.name + ": change per kept experiment"});
+  for (const v of [-span, -span / 2, 0, span / 2, span]) {
+    svg.appendChild(svgEl("line", {x1: x(v), x2: x(v), y1: m.t, y2: H - m.b, stroke: v === 0 ? "var(--axis)" : "var(--grid)"}));
+    const t = svgEl("text", {x: x(v), y: H - 6, "text-anchor": "middle"}); t.textContent = (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(Math.round(v * 1000) / 10); svg.appendChild(t);
+  }
+  S.forEach((s, i) => {
+    const cy = m.t + rowH * i + rowH / 2;
+    const l1 = svgEl("text", {x: m.l - 10, y: cy - 2, "text-anchor": "end", class: "lbl"}); l1.textContent = s.module.length > 34 ? s.module.slice(0, 33) + "…" : s.module; svg.appendChild(l1);
+    const l2 = svgEl("text", {x: m.l - 10, y: cy + 11, "text-anchor": "end"}); l2.textContent = (s.change || s.label).slice(0, 40) + ((s.change || s.label).length > 40 ? "…" : ""); svg.appendChild(l2);
+    const x0 = x(0), x1 = x(s.delta), w = Math.max(2, Math.abs(x1 - x0));
+    svg.appendChild(svgEl("rect", {x: Math.min(x0, x1), y: cy - 8, width: w, height: 16, rx: 4,
+      fill: s.delta >= 0 ? "var(--gain)" : "var(--loss)"}));
+    if (s.paired) { const ylo = cy, a1 = x(s.paired.lo), a2 = x(s.paired.hi);
+      svg.appendChild(svgEl("line", {x1: a1, x2: a2, y1: ylo, y2: ylo, stroke: "var(--ink-2)", "stroke-width": 1.5}));
+      for (const xx of [a1, a2]) svg.appendChild(svgEl("line", {x1: xx, x2: xx, y1: ylo - 5, y2: ylo + 5, stroke: "var(--ink-2)", "stroke-width": 1.5})); }
+    const v = svgEl("text", {x: (s.delta >= 0 ? Math.max(x1, s.paired ? x(s.paired.hi) : x1) + 6 : Math.min(x1, s.paired ? x(s.paired.lo) : x1) - 6),
+      y: cy + 4, "text-anchor": s.delta >= 0 ? "start" : "end", class: "lbl"});
+    v.textContent = pts(s.delta).replace(" pts", ""); svg.appendChild(v);
+    const hit = svgEl("rect", {x: 0, y: cy - rowH / 2, width: W, height: rowH, fill: "transparent"});
+    hit.addEventListener("mousemove", ev => showTip(ev, s.module + ": " + (s.change || ""), [["change", pts(s.delta)],
+      ...(s.paired ? [["paired, " + s.paired.n + " shared instances", pts(s.paired.delta)], ["95% interval", pts(s.paired.lo) + " to " + pts(s.paired.hi)],
+        ["newly solved / newly failed", s.paired.fixed + " / " + s.paired.broken]] : []), ["run", s.label]]));
+    hit.addEventListener("mouseleave", hideTip); svg.appendChild(hit);
+  });
+  return svg;
+}
+
+function historyTable(a, byId) {
+  const t = el("table");
+  const hr = el("tr"); for (const [h, c] of [["When"], ["Run"], ["Module"], ["Change", "wrap"], ["Compared with"], ["Size", "num"], [a.metric, "num"], ["vs parent (95% interval)", "num"], ["Flips", "num"], ["Status"]])
+    hr.appendChild(el("th", c ? {class: c} : {}, h)); t.appendChild(hr);
+  for (const r of a.runs.slice().reverse()) {
+    const tr = el("tr", r.run_id === a.current ? {class: "hl"} : {}); const st = status(r);
+    const size = r.n + (r.samples > 1 ? " × " + r.samples : "") + (r.best_of > 1 ? " (best of " + r.best_of + ")" : "");
+    const cells = [day(r.created_at), r.label, r.module || "–", r.change || "–", r.parent_label || "–", size, pct(r.accuracy),
+      r.paired ? pts(r.paired.delta).replace(" pts", "") + " (" + pts(r.paired.lo).replace(" pts", "") + " … " + pts(r.paired.hi).replace(" pts", "") + ")" : "–",
+      r.paired ? "+" + r.paired.fixed + " / −" + r.paired.broken : "–"];
+    cells.forEach((v, i) => tr.appendChild(el("td", {class: [5, 6, 7, 8].includes(i) ? "num" : [1, 3, 4].includes(i) ? "wrap" : ""}, v)));
+    const sc = el("td"); sc.appendChild(el("span", {class: "status " + st}, st)); tr.appendChild(sc);
+    t.appendChild(tr);
+  }
+  return t;
+}
+
+function render(a) {
+  const panel = $("agent-panel"); panel.replaceChildren();
+  const byId = Object.fromEntries(a.runs.map(r => [r.run_id, r]));
+  a.runs.forEach(r => { r.status = status(r); });
+  const head = el("div", {class: "agent-head"}); head.appendChild(el("h2", {}, a.name));
+  head.appendChild(el("div", {class: "sub"}, a.metric + ": " + a.desc)); panel.appendChild(head);
+  $("detail").hidden = !(D.latest && a.agent === D.detail_agent);
+  if (!a.runs.length) {
+    const c = card("No measured runs yet"); const p = el("div", {class: "empty"});
+    p.appendChild(document.createTextNode(a.how ? "Make a baseline with: " : a.desc));
+    if (a.how) p.appendChild(el("code", {}, a.how)); c.appendChild(p); panel.appendChild(c); return;
+  }
+  const base = byId[a.baseline], cur = byId[a.current], teacher = a.teacher ? byId[a.teacher] : null;
+  const tiles = el("section", {class: "tiles"});
+  tiles.appendChild(tile("Baseline", pct(base.accuracy), base.label));
+  tiles.appendChild(tile("Current", pct(cur.accuracy), cur.label));
+  const d = cur.accuracy != null && base.accuracy != null ? cur.accuracy - base.accuracy : null;
+  tiles.appendChild(tile("Change since baseline", d == null ? "–" : pts(d), a.steps.length + " kept change(s), " + a.rejected.length + " rejected",
+    d > 0 ? "up" : d < 0 ? "down" : ""));
+  if (teacher) tiles.appendChild(tile("Teacher reference", pct(teacher.accuracy), teacher.label));
+  for (const [k, label, f] of a.metric_defs) {
+    const v = (cur.metrics || {})[k], b = (base.metrics || {})[k];
+    tiles.appendChild(tile(label, fmt(v, f), cur === base ? "baseline run" : "baseline " + fmt(b, f)));
+  }
+  panel.appendChild(tiles);
+  if (!a.tagged) { const c = card("History not tagged yet", "Say what each run changed so the history and module breakdown can be drawn:");
+    const p = el("div", {class: "empty"}); p.appendChild(el("code", {}, "repo-fix db tag <run> --agent " + a.agent + " --module ... --change ... --parent <run> --adopted yes"));
+    c.appendChild(p); panel.appendChild(c); }
+  const measured = a.runs.filter(r => r.accuracy != null && !["pilot", "reference"].includes(r.status));
+  if (measured.length < 2) {
+    const c = card("Cases in the current run", "Only a baseline so far, so there's no history to chart: here is how each case went. " +
+      "The next run tagged with --parent " + a.current + " is compared against it.");
+    const t = el("table"); const hr = el("tr"); for (const h of ["Case", "Group", "Result", "Detail"]) hr.appendChild(el("th", {}, h)); t.appendChild(hr);
+    for (const x of a.cases) { const tr = el("tr");
+      tr.appendChild(el("td", {}, x.id)); tr.appendChild(el("td", {}, x.group || "–"));
+      tr.appendChild(el("td", {}, x.error ? "⚠ error" : x.ok ? "✓ right" : x.ok === false ? "✗ wrong" : "–"));
+      tr.appendChild(el("td", {class: "wrap"}, Object.entries(x.detail).map(([k, v]) => k + " " + v).join(" · ")));
+      t.appendChild(tr); }
+    const sc = el("div", {class: "scroll"}); sc.appendChild(t); c.appendChild(sc); panel.appendChild(c);
+    const c4 = card("Experiment history", "Every run of this agent, newest first.");
+    const sc4 = el("div", {class: "scroll"}); sc4.appendChild(historyTable(a, byId)); c4.appendChild(sc4); panel.appendChild(c4);
+    return;
+  }
+  const g = el("div", {class: "grid2"});
+  const c1 = card("Accuracy across experiments", "Kept changes joined from the baseline; hollow red = rejected; gray = re-measurements" + (teacher ? "; dashed = the teacher." : "."));
+  const ch1 = el("div", {class: "chart"}); ch1.appendChild(trend(a, byId)); c1.appendChild(ch1); g.appendChild(c1);
+  const c2 = card("What each kept change did", a.steps.length ? "Points of " + a.metric.toLowerCase() + " vs the run before; whisker = paired 95% bootstrap interval. The bars add up to current − baseline." : "Only a baseline so far: the next kept experiment shows up here.");
+  if (a.steps.length) { const ch2 = el("div", {class: "chart"}); ch2.appendChild(steps(a)); c2.appendChild(ch2);
+    const lg = el("div", {class: "legend"});
+    for (const [c, t] of [["var(--gain)", "raised accuracy"], ["var(--loss)", "lowered accuracy"]]) { const s = el("span"); const i = el("i"); i.style.background = c; s.appendChild(i); s.appendChild(document.createTextNode(t)); lg.appendChild(s); }
+    c2.appendChild(lg); }
+  g.appendChild(c2); panel.appendChild(g);
+  if (a.modules.length) {
+    const c3 = card("By module", "Each module's kept changes added up. Intervals overlapping zero are within noise: decide with more samples, not the point estimate.");
+    const t = el("table"); const hr = el("tr"); for (const [h, n] of [["Module"], ["Kept changes", 1], ["Total change", 1], ["Share of the net change", 1]]) hr.appendChild(el("th", n ? {class: "num"} : {}, h)); t.appendChild(hr);
+    const net = a.steps.reduce((s, x) => s + x.delta, 0);
+    for (const m of a.modules) { const tr = el("tr");
+      [m.module, String(m.steps), pts(m.delta), net ? (m.delta / net < 0 ? "−" : "") + Math.abs(Math.round(m.delta / net * 100)) + "%" : "–"].forEach((v, i) => tr.appendChild(el("td", i ? {class: "num"} : {}, v)));
+      t.appendChild(tr); }
+    const sc = el("div", {class: "scroll"}); sc.appendChild(t); c3.appendChild(sc); panel.appendChild(c3);
+  }
+  const c4 = card("Experiment history", "Every run of this agent, newest first. “Compared with” is the run a change is measured against; flips are instances newly solved / newly failed.");
+  const sc = el("div", {class: "scroll"}); sc.appendChild(historyTable(a, byId)); c4.appendChild(sc); panel.appendChild(c4);
+}
+
+const tabs = $("agent-tabs");
+const pick = a => { for (const b of tabs.children) b.setAttribute("aria-selected", b.dataset.agent === a.agent ? "true" : "false"); render(a);
+  history.replaceState(null, "", "#" + a.agent); };
+A.forEach(a => {
+  const cur = a.runs.find(r => r.run_id === a.current);
+  const b = el("button", {role: "tab", "data-agent": a.agent});
+  b.appendChild(el("b", {}, a.name)); b.appendChild(document.createTextNode(cur ? a.metric + " " + pct(cur.accuracy, 0) : "no runs yet"));
+  b.addEventListener("click", () => pick(a)); tabs.appendChild(b);
+});
+const want = location.hash.slice(1);
+if (A.length) pick(A.find(a => a.agent === want) || A.find(a => a.agent === D.detail_agent) || A[0]);
+})();
 """

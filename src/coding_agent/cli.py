@@ -24,6 +24,7 @@ from .env import RepoEnv
 from .envfile import load_env
 from .grader import grade, validate_instance
 from .policies import make_policy
+from .rundb import experiment_tags
 from .schema import load_demos
 from .sft import export_sft
 
@@ -118,7 +119,9 @@ def cmd_eval(a) -> int:
             run_id = db.start_run(model=model_id, kind=kind, dataset=a.demos, label=a.label, n_instances=len(demos),
                                   samples=a.samples, best_of=a.best_of, temperature=a.temperature,
                                   max_steps=a.max_steps, sandbox=_sandbox_desc(a), scaffold=_scaffold(a, factory),
-                                  argv=sys.argv[1:])
+                                  argv=sys.argv[1:], agent=getattr(a, "agent", None) or
+                                  ("feature" if "feature" in (a.demos or "").lower() else "fix"),
+                                  **experiment_tags(a))
             print(f"run {run_id} -> {db.path}", file=sys.stderr)
     elif a.resume:
         raise SystemExit("--resume needs the run database (drop --no-db)")
@@ -250,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--no-db", action="store_true", help="don't record this run in the run database")
     e.add_argument("--resume", default=None, help="continue a run (id/prefix/label): skip samples already done")
     e.add_argument("--dashboard", default="runs/dashboard.html", help="backtest dashboard written after the run")
+    from .rundb import add_experiment_args
+    add_experiment_args(e)
     e.add_argument("--no-dashboard", action="store_true", help="don't regenerate the dashboard")
     e.add_argument("--best-of", type=int, default=1,
                    help="sample N candidates per instance, pick one with the execution reranker, grade it "
