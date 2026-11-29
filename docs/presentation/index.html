@@ -174,6 +174,15 @@ td code { white-space: nowrap; }
 .rre code { white-space: nowrap; }
 .rre .formula { font-size: 14px; padding: 8px 10px; } .rre table { font-size: 15px; } .rre td { padding: 4px 6px; }
 .dense-t { font-size: 14.5px; } .dense-t td { padding: 6px 8px; } .dense-t td.span { vertical-align: middle; border-left: 2px solid var(--fix); }
+.base-t td { font-size: 14px; vertical-align: top; } .base-t td:nth-child(5) { white-space: normal; color: var(--ink2); }
+.base-t td:nth-child(2), .base-t td:nth-child(3) { white-space: normal; }
+.bars { margin-top: 6px; } .bar-row { display: grid; grid-template-columns: 200px 1fr 44px; gap: 8px; align-items: center; font-size: 13px; margin: 5px 0; color: var(--ink2); }
+.bar-row b { text-align: right; color: var(--strong); font-variant-numeric: tabular-nums; }
+.bar-track { position: relative; height: 12px; } .bar-track::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--line); }
+.bar-track i { position: absolute; top: 0; height: 12px; border-radius: 4px; } .bar-track i.pos { left: 50%; background: var(--fix); }
+.bar-track i.neg { right: 50%; background: #ff7b72; } .bar-row.total { border-top: 1px dashed var(--line); padding-top: 6px; color: var(--strong); font-weight: 600; }
+.card.warn-card { --c: var(--warn); }
+.card.warn-card::before { content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 3px; border-radius: 0 0 4px 4px; background: var(--warn); box-shadow: 0 0 18px var(--warn); }
 /* chrome */
 #bar { position: fixed; left: 0; bottom: 0; height: 3px; background: var(--grad); box-shadow: 0 0 14px rgba(140,150,255,.7); transition: width .45s cubic-bezier(.2,.8,.2,1); z-index: 5; }
 #nav { position: fixed; right: 18px; bottom: 14px; display: flex; gap: 8px; align-items: center; font: 13px var(--mono); color: var(--ink2); z-index: 5; }
@@ -241,7 +250,7 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
     <div class="card rev"><h3>Plugs onto any repo</h3><ul><li>Paste a repo or PR URL; a sandbox image is built once</li><li>Learns each repo's <b>conventions</b> (lint, format, rules)</li><li>Reviews in <b>your voice</b>; auto-post is earned, not assumed</li></ul></div>
     <div class="card train"><h3>Measurable and cheap to iterate</h3><ul><li>Every call through an <b>LLM cache</b>: reruns are free and paired</li><li>Run database + dashboard for every eval</li><li>Distillation, SFT/DPO on LoRA, RL, all one command each</li></ul></div>
   </div>
-  <div class="note">Seed set and review benchmark are close to their ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 641 tests.</div>
+  <div class="note">All five agents have a baseline (fix, feature, bug-finding, review, triage), most near their benchmark's ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 641 tests.</div>
 </section>
 
 <section class="slide" data-title="APIs">
@@ -432,6 +441,44 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   </div>
 </section>
 
+<section class="slide" data-title="Baselines">
+  <div class="kicker">Baselines · every agent measured</div>
+  <h2>Each agent against its own benchmark, with a reference to beat</h2>
+  <div class="grid" style="grid-template-columns: 1.55fr 1fr; gap:16px">
+    <table class="dense-t base-t">
+      <tr><th>Agent</th><th>Benchmark</th><th>Baseline</th><th>Reference</th><th>What it showed</th></tr>
+      <tr><td><span class="tag t-fix">Fix</span></td><td>100 seed bugs, hidden tests</td><td>student <b>85% → 91%</b></td><td>Opus 98%</td><td>+6 pts, mostly the repro-only gate and best-of-3</td></tr>
+      <tr><td><span class="tag t-fix">Feature</span></td><td>8 demo-shop features, hidden tests + whole suite</td><td>student <b>95.8%</b> pass@1</td><td>Opus 100%</td><td>the one miss followed nearby code over the ticket</td></tr>
+      <tr><td><span class="tag t-warn">Bug-finding</span></td><td>2 planted bugs (tests hidden)</td><td>Opus <b>2 / 2</b> found + confirmed</td><td>–</td><td>0 false alarms; 7 real pre-existing bugs confirmed</td></tr>
+      <tr><td><span class="tag t-rev">Review</span></td><td>10 seeded PRs</td><td>Opus <b>10 / 10</b> right decisions</td><td>–</td><td>recall 5/5, 0 false approvals, $0.91</td></tr>
+      <tr><td><span class="tag t-warn">Triage</span></td><td>21 labelled tickets (13 clear, 8 vague)</td><td>Opus <b>21 / 21</b></td><td>student 17 / 21</td><td>the student skipped 9 verdicts, which count as "clear"</td></tr>
+    </table>
+    <div class="card fix"><h3>Fix agent: where the +6 came from</h3>
+      <div class="bars" id="fixbars"></div>
+      <p style="margin-top:8px;font-size:14px">Each kept change vs the run before it; only best-of-3's interval clears zero, the gate's reaches it. The rest is noise (±3 pts per sample).</p></div>
+  </div>
+  <div class="note">Every run is in the backtest report (<code>runs/dashboard.html</code>): a tab per agent, each run tagged with the module it changed, its parent and whether it was kept. Most sets are near their ceiling and small: they catch regressions better than they show progress.</div>
+</section>
+<script>
+(() => {   /* the fix agent's module breakdown, as data (from docs/experiments.json / the backtest report) */
+  const steps = [["repro-only submit gate", 5.0], ["best-of-3 + reranker", 4.3], ["first scaffold (replay, spec, gate)", -2.0],
+                 ["step budget 40 → 50", -0.7], ["re-measured with 3 samples", -0.7]];
+  const max = Math.max(...steps.map(s => Math.abs(s[1])));
+  const root = document.getElementById("fixbars");
+  for (const [name, d] of steps) {
+    const row = document.createElement("div"); row.className = "bar-row";
+    const w = (Math.abs(d) / max * 50).toFixed(1) + "%";
+    row.innerHTML = `<span class="bar-name"></span><span class="bar-track"><i class="${d >= 0 ? "pos" : "neg"}" style="width:${w}"></i></span><b>${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}</b>`;
+    row.querySelector(".bar-name").textContent = name;
+    root.appendChild(row);
+  }
+  const base = 85.0, current = 91.0;   // the steps are rounded to 0.1, so the net is taken from the two runs
+  const tot = document.createElement("div"); tot.className = "bar-row total";
+  tot.innerHTML = `<span class="bar-name">net: ${base}% → ${current}%</span><span class="bar-track"></span><b>+${(current - base).toFixed(1)}</b>`;
+  root.appendChild(tot);
+})();
+</script>
+
 <section class="slide" data-title="Fix agent">
   <div class="kicker"><span class="tag t-fix">Agent 1</span> Fix agent · setup</div>
   <h2>Issue in, verified patch and PR out</h2>
@@ -584,6 +631,33 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <div class="note">Why share the core: a feature, like a fix, ends as a patch that tests can check. What differs is how fair those tests are to a new implementation, hence the guards.</div>
 </section>
 
+<section class="slide rre" data-title="Triage: setup and evaluation">
+  <div class="kicker"><span class="tag t-warn">Agent 5</span> Triage · setup, reward, evaluation</div>
+  <h2>Before building from a ticket: is it clear enough to build without guessing?</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Setup</h3><ul>
+      <li>reads the ticket next to the code, <b>read-only</b>, up to 12 steps</li>
+      <li>writes <code>clear</code>, questions, assumptions</li>
+      <li><b>vague</b>: the questions go on the ticket and the run stops (needs info)</li>
+      <li><b>clear</b>: its assumptions join the task and the PR, for the reviewer to check</li>
+      <li>a missing verdict counts as clear: a broken check mustn't block every run</li></ul></div>
+    <div class="card"><h3>Reward and RL: none</h3><ul>
+      <li>a gate, not a learner: it only ever holds a run back</li>
+      <li>runs on <b>Opus</b> (the web app's default)</li>
+      <li>the benchmark guards prompt changes: <code>triage-bench</code> with <code>--parent</code> shows what a change did</li>
+      <li>labelled tickets: right call per ticket, and whether the questions hit the open point</li></ul></div>
+    <div class="card warn-card"><h3>Evaluation</h3>
+      <table>
+        <tr><th></th><th>Opus</th><th>student</th></tr>
+        <tr><td>right calls</td><td><b>21 / 21</b></td><td>17 / 21</td></tr>
+        <tr><td>vague held</td><td>8 / 8</td><td>4 / 8</td></tr>
+        <tr><td>no verdict</td><td>0</td><td><b>9</b></td></tr></table>
+      <ul style="margin-top:8px"><li>3 of the student's 4 misses: it never answered, so the vague ticket was built</li>
+        <li>Opus's first run caught a mislabel: the code already settled "make removal safe"</li></ul></div>
+  </div>
+  <div class="note">Decision: triage stays on Opus. On the student it would need a bigger step budget or a different default for a missing verdict. 21 tickets on one small repo: a regression check, not a measure of progress.</div>
+</section>
+
 <section class="slide" data-title="Review agent">
   <div class="kicker"><span class="tag t-rev">Agent 4</span> PR review agent · setup</div>
   <h2>Reviews like a careful teammate, in your voice, and approves only what's provably safe</h2>
@@ -698,11 +772,11 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <div class="kicker">Status</div>
   <h2>What's measured, what's built, what's next</h2>
   <div class="grid g3">
-    <div class="card fix"><h3>Measured</h3><ul><li>teacher 98%, student 85–88% (≈87% pass@1), best-of-3 91%</li><li>scaffold changes as paired runs (repro gate: partial fixes 10 → 3)</li><li>fix agent on a fresh repo: 6/6 bugs, 6 PRs</li><li>review agent: 5/5 recall, 0 false approvals, $0.09 per PR</li></ul></div>
-    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>review learning loop, earned autonomy, watcher</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory ranked by relevance, confirmed by merged PRs</li><li>RL for features and reviews; promote gate; PR-outcome signals</li><li>JS/TS repos: jest / vitest, eslint / prettier / tsc checks, seeded JS review PRs</li><li>RL and a benchmark for the bug-finding agents on planted bugs</li><li>641 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
-    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets</b>: vague issues, multi-file bugs, contracts not in docstrings</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>bug-finding: more planted cases (repos with more tests), then RL with the student</li><li>a real JS repo end to end with a real model; yarn / pnpm lockfiles</li><li>feature agent on a real tracker; a feature benchmark from merged, ticket-linked PRs</li></ul></div>
+    <div class="card fix"><h3>Measured</h3><ul><li><b>fix</b>: student 85% → 91% (best-of-3), teacher 98%</li><li><b>feature</b>: student 95.8%, Opus 100%</li><li><b>bug-finding</b>: 2/2 planted, 0 false alarms</li><li><b>review</b>: 10/10 decisions, 0 false approvals</li><li><b>triage</b>: Opus 21/21; student 17/21</li><li>on a fresh repo: 6/6 bugs fixed, 6 PRs</li></ul></div>
+    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>RL for the coding, review and bug-finding agents; promote gate; PR-outcome signals</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory; review learning loop and earned autonomy</li><li>JS/TS repos; a benchmark and a backtest tab for every agent</li><li>641 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
+    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets for every agent</b>: most baselines sit near their ceiling</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>bug-finding: more planted cases, then RL with the student</li><li>feature agent on a real tracker and real merged features</li></ul></div>
   </div>
-  <div class="card dark" style="margin-top:22px"><p class="big" style="color:#fff;margin:0">The bet: execution feedback (hidden tests, reproductions, lint gates) makes every agent decision checkable, and a cheap student trained on exactly where it fails can close most of the gap to the teacher.</p></div>
+  <div class="card dark" style="margin-top:18px"><p class="big" style="color:#fff;margin:0">The bet: execution feedback (hidden tests, reproductions, lint gates) makes every agent decision checkable, and a cheap student trained on exactly where it fails can close most of the gap to the teacher.</p></div>
 </section>
 </div>
 <div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div>
