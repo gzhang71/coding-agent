@@ -15,7 +15,8 @@ model credits. Settings live in <jobs dir>/hooks.json (GET / POST /api/hooks):
      "reviews": {"enabled": false, "repos": [], "model": "claude-opus-5-5", "mode": "draft"}}
 
 A labelled ticket whose type or labels say "bug" becomes a bug fix from the ticket; anything else
-is a feature. The same ticket isn't started twice while a run for it is active or within an hour
+is a feature. When a run stopped to ask questions on the ticket (triage.py), the next comment on
+that ticket starts it again, once, with the answer in the request. The same ticket isn't started twice while a run for it is active or within an hour
 of the last one (webhooks retry and labels get re-added). PR reviews are off until turned on and
 only for listed repos ("owner/name"); they start in draft mode, so nothing posts without you
 unless you choose auto. PRs the agent opened itself (branch repo-fix/...) and drafts are skipped.
@@ -25,6 +26,7 @@ forwards only /api/hooks/*.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -100,6 +102,23 @@ def jira_event(p: dict, label: str) -> dict | None:
     key = issue.get("key") or ""
     bug = (f.get("issuetype") or {}).get("name", "").lower() == "bug" or "bug" in labels
     return {"key": key, "bug": bug} if KEY.match(key) else None
+
+
+def linear_comment(p: dict) -> dict | None:
+    """{"issue_id", "body"} for a new comment on an issue."""
+    if p.get("type") != "Comment" or p.get("action") != "create":
+        return None
+    d = p.get("data") or {}
+    issue_id = d.get("issueId") or (d.get("issue") or {}).get("id")
+    return {"issue_id": issue_id, "key": (d.get("issue") or {}).get("identifier"), "body": d.get("body") or ""} \
+        if issue_id else None
+
+
+def jira_comment(p: dict) -> dict | None:
+    if p.get("webhookEvent") != "comment_created":
+        return None
+    key = (p.get("issue") or {}).get("key") or ""
+    return {"key": key, "body": (p.get("comment") or {}).get("body") or ""} if KEY.match(key) else None
 
 
 def github_event(event: str, p: dict) -> dict | None:
@@ -179,6 +198,9 @@ class Hooks:
         cfg = self.get()
         if provider == "github":
             return self._github(headers.get("X-GitHub-Event") or "", p, cfg)
+        answer = linear_comment(p) if provider == "linear" else jira_comment(p)
+        if answer:
+            return self._answer(provider, answer)
         ev = linear_event(p, cfg["label"]) if provider == "linear" else jira_event(p, cfg["label"])
         if not ev:
             return 200, {"ignored": f"not an issue that just got the '{cfg['label']}' label"}
@@ -194,6 +216,30 @@ class Hooks:
                                            model=cfg["model"], auto_pr=bool(cfg.get("auto_pr"))))
         self.runner._log(job, f"started by a {provider} webhook: {ev['key']} got the '{cfg['label']}' label")
         return 202, {"job": job.id, "ticket": ev["key"], "kind": job.config.kind}
+
+    def _answer(self, provider: str, c: dict) -> tuple[int, dict]:
+        """A comment on a ticket whose run stopped to ask questions: run it again with the answer.
+        Each such run is restarted once (later comments wait for that run); the agent's own
+        question comment doesn't count."""
+        from .triage import COMMENT_START
+        if c["body"].lstrip().startswith(COMMENT_START):
+            return 200, {"ignored": "the agent's own comment"}
+
+        def matches(j) -> bool:
+            t = j.ticket or {}
+            return (provider == "linear" and t.get("provider") == "linear" and t.get("id") == c.get("issue_id")) \
+                or (bool(c.get("key")) and t.get("key") == c["key"])
+        waiting = [j for j in self.runner.store.list() if matches(j) and j.status == "done"
+                   and any(b.status == "needs_info" for b in j.bugs)]
+        if not waiting:
+            return 200, {"ignored": "no run is waiting for answers on this ticket"}
+        job = waiting[0]                                           # the newest (store.list is newest first)
+        if not self._fresh(f"answer:{job.id}"):
+            return 200, {"ignored": "already restarted for an answer"}
+        cfg = dataclasses.replace(job.config)
+        new = self.runner.submit(cfg)
+        self.runner._log(new, f"started again by an answer on {job.ticket.get('key')} (the questions were asked by run {job.id})")
+        return 202, {"job": new.id, "ticket": job.ticket.get("key"), "restarted_from": job.id}
 
     def _github(self, event: str, p: dict, cfg: dict) -> tuple[int, dict]:
         if event == "ping":

@@ -63,11 +63,14 @@ def triage(policy_factory: Callable[[], Any], env_factory: Callable[[], RepoEnv]
     return {"clear": clear, "questions": [] if clear else qs, "assumptions": asm}
 
 
+COMMENT_START = "Coding Agent read this ticket and needs a few answers"
+
+
 def questions_comment(key: str, questions: list[str]) -> str:
-    return ("Coding Agent read this ticket and needs a few answers before building it, so it doesn't guess:\n\n"
+    return (f"{COMMENT_START} before building it, so it doesn't guess:\n\n"
             + "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
-            + "\n\nReply here, then start the run again (or re-add the label). The answers in the comments "
-              "become part of the request.")
+            + "\n\nReply here: with webhooks on, your reply starts the run again; otherwise start it again "
+              "yourself. The answers in the comments become part of the request.")
 
 
 def assumptions_text(assumptions: list[str]) -> str:

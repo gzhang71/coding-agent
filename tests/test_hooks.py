@@ -86,7 +86,7 @@ class FakeRunner:
         self.store = SimpleNamespace(list=lambda: self.jobs)
 
     def submit(self, cfg):
-        job = SimpleNamespace(id=f"j{len(self.jobs) + 1}", config=cfg, status="queued")
+        job = SimpleNamespace(id=f"j{len(self.jobs) + 1}", config=cfg, status="queued", ticket={}, bugs=[])
         self.jobs.append(job)
         return job
 
@@ -170,3 +170,38 @@ def test_hook_settings_and_endpoints_over_http(server, secrets):  # noqa: F811
         assert r.status == 200 and json.loads(r.read()) == {"pong": True}
     code, _, _ = _req(base + "/api/hooks/github", "POST", {"zen": "hi"}, {"X-GitHub-Event": "ping"})
     assert code == 403
+
+
+def _waiting_job(runner, **ticket):
+    from coding_agent.web.jobs import JobConfig
+    job = SimpleNamespace(id="old1", status="done", config=JobConfig(repo_url="https://github.com/acme/shop",
+                                                                      kind="feature", ticket=ticket["key"]),
+                          ticket=ticket, bugs=[SimpleNamespace(status="needs_info")])
+    runner.jobs.append(job)
+    return job
+
+
+def test_an_answer_on_the_ticket_restarts_the_run_that_asked(secrets, tmp_path):
+    from coding_agent.web.triage import questions_comment
+    runner = FakeRunner()
+    h = H.Hooks(runner, FakeReviews(), tmp_path / "hooks.json")
+    _waiting_job(runner, provider="linear", key="ENG-12", id="uuid-12")
+    own = {"type": "Comment", "action": "create", "data": {"issueId": "uuid-12", "body": questions_comment("ENG-12", ["a?"])}}
+    assert "own comment" in _send(h, "linear", own)[1]["ignored"]
+    other = {"type": "Comment", "action": "create", "data": {"issueId": "uuid-99", "body": "unrelated"}}
+    assert "no run is waiting" in _send(h, "linear", other)[1]["ignored"]
+    reply = {"type": "Comment", "action": "create", "data": {"issueId": "uuid-12", "body": "Floats too, in calc/ops.py"}}
+    code, out = _send(h, "linear", reply)
+    assert code == 202 and out["restarted_from"] == "old1"
+    new = runner.jobs[-1]
+    assert new.config.ticket == "ENG-12" and new.config.kind == "feature" and "started again by an answer" in runner.logs[-1]
+    assert "already restarted" in _send(h, "linear", reply)[1]["ignored"]      # a second reply waits for that run
+
+
+def test_a_jira_answer_restarts_too(secrets, tmp_path):
+    runner = FakeRunner()
+    h = H.Hooks(runner, FakeReviews(), tmp_path / "hooks.json")
+    _waiting_job(runner, provider="jira", key="PROJ-3")
+    code, out = _send(h, "jira", {"webhookEvent": "comment_created", "issue": {"key": "PROJ-3"},
+                                   "comment": {"body": "Only ints."}})
+    assert code == 202 and runner.jobs[-1].config.ticket == "PROJ-3"

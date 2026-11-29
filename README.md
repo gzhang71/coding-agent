@@ -231,7 +231,8 @@ when one of its own tests fails. The agent wrote those tests, so two checks back
 read-only agent run checks the ticket against the code: could two good engineers build it without
 building different things? If not, it posts up to four questions as a ticket comment (without
 moving the ticket) and the run stops as "asked questions on the ticket". Answer on the ticket and
-start it again; recent comments are part of the request. If the ticket is clear, the defaults it
+start it again (with webhooks on, your reply on the ticket restarts it once by itself); recent
+comments are part of the request. If the ticket is clear, the defaults it
 picked for small open points go into the agent's task and an "Assumptions" section of the PR.
 Turn it off with "Ask on the ticket first if it's too vague to build".
 
