@@ -29,7 +29,20 @@ if [ -f pyproject.toml ] || [ -f setup.py ] || [ -f setup.cfg ]; then
     || pip install -q --no-cache-dir -e ".[dev]" 2>/dev/null || pip install -q --no-cache-dir -e . || exit 1
 fi
 python -m pytest --version >/dev/null 2>&1 || pip install -q --no-cache-dir pytest
+if [ -f package.json ]; then
+  # Installed beside the repo, not in it: the repo is a bind mount, which `docker commit` doesn't keep.
+  # node resolves /workspace/node_modules from /workspace/repo, and its .bin is on the image's PATH.
+  echo "+ npm ci (into /workspace/node_modules)"
+  rm -rf /workspace/.deps /workspace/node_modules && mkdir -p /workspace/.deps
+  cp package.json /workspace/.deps/ && cp package-lock.json npm-shrinkwrap.json /workspace/.deps/ 2>/dev/null
+  ( cd /workspace/.deps && if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci --ignore-scripts
+    else npm install --ignore-scripts; fi ) || exit 1
+  mv /workspace/.deps/node_modules /workspace/node_modules && rm -rf /workspace/.deps
+fi
 """
+
+
+IMAGE_PATH = "/workspace/node_modules/.bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 class SetupError(RuntimeError):
@@ -53,7 +66,8 @@ def build_env_image(repo: Path, tag: str, setup_cmd: str | None = None, base_ima
             if r.returncode != 0:
                 raise SetupError(f"setup command failed (exit {r.returncode}):\n{log}")
             # sandboxes run as the host uid: keep HOME world-writable, never root's home
-            c = subprocess.run(["docker", "commit", "--change", "ENV HOME=/tmp", name, tag],
+            c = subprocess.run(["docker", "commit", "--change", "ENV HOME=/tmp", "--change", f"ENV PATH={IMAGE_PATH}",
+                                name, tag],
                                capture_output=True, text=True, timeout=300)
             if c.returncode != 0:
                 raise SetupError(f"docker commit failed: {c.stderr.strip()}")
@@ -65,7 +79,8 @@ def build_env_image(repo: Path, tag: str, setup_cmd: str | None = None, base_ima
 
 
 DEP_FILES = ("requirements*.txt", "requirements/*.txt", "*requirements*.txt", "pyproject.toml", "setup.py",
-             "setup.cfg", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "environment.yml")
+             "setup.cfg", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock", "environment.yml",
+             "package.json", "package-lock.json", "npm-shrinkwrap.json")
 
 
 def env_cache_key(repo: Path, setup_cmd: str | None, base_image: str | None = None) -> str:

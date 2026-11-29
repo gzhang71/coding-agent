@@ -209,7 +209,13 @@ and vitest write a JSON report, and tests are named `path::full test name`, for 
 `src/sum.test.js::math adds`; a file that fails to load counts as the file. Reruns pass the file
 plus an anchored `-t`. The baseline, verification, the tests check for features, PR reviews and
 the grader's FAIL_TO_PASS / PASS_TO_PASS all use it. JS/TS test files (`*.test.*`, `*.spec.*`,
-`__tests__/`, `test/`) are treated as tests, so bug fixes never ship edits to them.
+`__tests__/`, `test/`) are treated as tests, so bug fixes never ship edits to them. The sandbox image
+has Node 22 and npm; environment setup runs `npm ci` (or `npm install` without a lockfile, both
+with `--ignore-scripts`) into `/workspace/node_modules`, beside the repo rather than inside the
+bind mount, so the packages are kept in the image. Node finds them from the repo, and their
+`.bin` is on PATH. Rebuild the image after pulling this (`docker build -f
+docker/sandbox.Dockerfile ...`). `REPOFIX_DOCKER_E2E=1 pytest tests/test_testrunner.py` checks
+a real jest repo end to end (needs Docker and network).
 
 If the server restarts mid-run, a run that hadn't started, or a single task (a feature, a
 described bug, a ticket, a registration) without an open PR, starts again from the beginning:

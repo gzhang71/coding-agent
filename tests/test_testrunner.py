@@ -150,3 +150,39 @@ def test_a_js_repo_gets_its_test_command(tmp_path):
     assert detect_test_cmd("npm test -- --ci", tmp_path) is None                   # the user chose one
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     assert detect_test_cmd(DEFAULT_TEST_CMD, tmp_path) is None                     # a Python project too
+
+
+# ---- step 3: node in the sandbox image, npm ci in env setup -----------------------------------------
+def test_env_setup_installs_js_packages_beside_the_repo(tmp_path):
+    from coding_agent.web import envsetup as ES
+    assert "npm ci --ignore-scripts" in ES.DEFAULT_SETUP and "/workspace/node_modules" in ES.DEFAULT_SETUP
+    assert ES.IMAGE_PATH.startswith("/workspace/node_modules/.bin:")
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3}')
+    a = ES.env_cache_key(tmp_path, None)
+    (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3, "packages": {"x": {}}}')
+    assert ES.env_cache_key(tmp_path, None) != a                     # a new lockfile means a new image
+    df = (Path(__file__).parents[1] / "docker" / "sandbox.Dockerfile").read_text()
+    assert "/usr/local/bin/node" in df and "profile.d" in df
+
+
+@pytest.mark.skipif(not __import__("os").environ.get("REPOFIX_DOCKER_E2E"), reason="set REPOFIX_DOCKER_E2E=1 (needs docker and network)")
+def test_docker_env_runs_a_real_jest_repo_offline(tmp_path):
+    from coding_agent.web.envsetup import build_env_image, remove_image
+    repo = tmp_path / "r"
+    (repo / "src").mkdir(parents=True)
+    (repo / "package.json").write_text(json.dumps({"name": "r", "private": True, "devDependencies": {"jest": "^29.7.0"}}))
+    (repo / "src" / "sum.js").write_text("module.exports = { sum: (a, b) => a + b, sub: (a, b) => a + b };\n")
+    (repo / "src" / "sum.test.js").write_text('const { sum, sub } = require("./sum");\n'
+                                              'test("sum", () => expect(sum(1, 2)).toBe(3));\n'
+                                              'test("sub", () => expect(sub(3, 1)).toBe(2));\n')
+    subprocess.run(["npm", "install", "--package-lock-only", "--silent"], cwd=repo, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    tag = build_env_image(repo, "repo-fix-env:e2e-jest")
+    try:
+        with RepoEnv(str(repo), backend="docker", image=tag) as env:       # --network none
+            assert "/workspace/node_modules/.bin/jest" in env.run("which jest", timeout=30).output
+            run = TR.run(env, "npx jest", timeout=300)
+            assert run.passed == {"src/sum.test.js::sum"} and run.failed == {"src/sum.test.js::sub"}
+    finally:
+        remove_image(tag)
