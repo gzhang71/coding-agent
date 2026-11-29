@@ -52,8 +52,9 @@ def evaluate(demos: list[Demo], policy_factory: Callable[[], object], root: str 
             repo = d.repo if "://" in d.repo else str(Path(root) / d.repo)
             if best_of > 1:
                 return _best_of(d, k, rec, t0)
+            from .pipeline.rl import task_statement   # features get the web app's wording, as in RL
             with RepoEnv(repo, d.base_commit) as env:
-                res = run_agent(policy_factory(), env, d.problem_statement, d.test_cmd, max_steps)
+                res = run_agent(policy_factory(), env, task_statement(d), d.test_cmd, max_steps)
             g = grade(d, res.patch, root)
             if on_rollout:
                 on_rollout(dataclasses.replace(d, trajectory=res.trajectory, patch=res.patch, metadata={

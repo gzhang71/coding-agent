@@ -126,7 +126,8 @@ def best_of_n_episode(policy_factory: Callable[[], object], demo: Demo, n: int, 
 
     def one(k: int) -> Demo:
         with RepoEnv(repo, demo.base_commit, backend=backend) as env:
-            res = run_agent(policy_factory(), env, demo.problem_statement, demo.test_cmd, max_steps)
+            from .rl import task_statement
+            res = run_agent(policy_factory(), env, task_statement(demo), demo.test_cmd, max_steps)
         return Demo(instance_id=f"{demo.instance_id}#s{k}", repo=demo.repo, base_commit=demo.base_commit,
                     problem_statement=demo.problem_statement, test_cmd=demo.test_cmd, test_patch="",
                     FAIL_TO_PASS=[], PASS_TO_PASS=[], patch=res.patch, trajectory=res.trajectory,

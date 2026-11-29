@@ -288,3 +288,19 @@ def test_training_round_adds_feature_and_review_rl(tmp_path):
     assert stages["rl-rollouts"].argv[1:3] == [str(tmp_path / "splits" / "train.jsonl"), "f.jsonl"]
     assert "--outcomes" in stages["rl-review-rollouts"].argv and "lora_review" in stages["train-review-rl"].external
     assert "rl-review-rollouts" not in {s.name for s in plan(tmp_path / "r1", tmp_path / "splits")}
+
+
+def test_eval_gives_feature_instances_the_same_task_as_rl_and_the_web_app(history):
+    from coding_agent.evaluation import evaluate
+    root, name = history
+    [d] = FD.build(name, str(root), backend="local", context="Notes: carts use calc.ops.")
+    seen = []
+
+    class Recording(ScriptedPolicy):
+        def reset(self, system, task):
+            seen.append(task)
+            super().reset(system, task)
+
+    steps = [("", Action(*MUL)), ("", Action("submit", {}))]
+    [rec] = evaluate([d], lambda: Recording(steps), root=str(root))
+    assert rec["resolved"] and FEATURE_INSTRUCTIONS in seen[0] and "Notes: carts use calc.ops." in seen[0]
