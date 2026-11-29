@@ -6,6 +6,7 @@ tests are run, read and re-run the same way everywhere.
 
     kind(test_cmd)                 "pytest" | "jest" | "vitest" | "other", from the command
     js_test_cmd(repo)              the command for a JS/TS repo, from package.json (None otherwise)
+    detect(repo)                   js_test_cmd, unless the repo is a Python project
     command(test_cmd, ids)         the shell command, with the reporter flags and, for reruns, the ids
     parse(test_cmd, output, ...)   -> TestRun; test ids are "path::name"
 
@@ -73,6 +74,16 @@ def js_test_cmd(repo: str | Path) -> str | None:
     if "jest" in deps or "jest" in script or "ts-jest" in deps:
         return "npx jest"
     return None
+
+
+PY_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")
+
+
+def detect(repo: str | Path) -> str | None:
+    """The JS test command for a repo with no Python project files, else None."""
+    if any((Path(repo) / f).exists() for f in PY_PROJECT_FILES):
+        return None
+    return js_test_cmd(repo)
 
 
 def _q(s: str) -> str:

@@ -414,7 +414,11 @@ The stages, in order:
     small bug planted in a line the change added (flipped comparison, off-by-one, and/or, min/max,
     a dropped `not`, True/False). A mutation is kept only if the tests catch it, and the test files
     that catch it are held out of the PR, so the PR's tests pass and the bug must be found by
-    reading. The cases use the review benchmark's format. Real posted reviews add a smaller,
+    reading. The cases use the review benchmark's format. Python and JS/TS changes both work: JS
+    gets the same bugs in its own syntax (`&&`/`||`, `===`/`!==`, `Math.min`/`max`, a dropped `!`,
+    `true`/`false`), only on operators written with spaces so generics and JSX are left alone. A
+    jest/vitest repo gets `npx jest` / `npx vitest run` by default; pass `--backend docker --image
+    <the repo's env image>` so its node_modules are there. Real posted reviews add a smaller,
     off-policy term: a comment whose code changed afterwards (the PR's later commits touched the
     lines within 3 of it) +1, replied to +½, resolved with no change there +¼ (often "won't fix"),
     left open −½; centred and weighted 0.3.

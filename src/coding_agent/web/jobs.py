@@ -1266,12 +1266,8 @@ def sensitive_paths(patch: str) -> list[str]:
 def detect_test_cmd(test_cmd: str, repo: Path) -> str | None:
     """The JS test command for a repo whose user left the Python default and that has no Python
     project files, else None (keep what was given)."""
-    from ..testrunner import js_test_cmd
-    if test_cmd != DEFAULT_TEST_CMD:
-        return None
-    if any((repo / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")):
-        return None
-    return js_test_cmd(repo)
+    from ..testrunner import detect
+    return detect(repo) if test_cmd == DEFAULT_TEST_CMD else None
 
 
 REVERT_WINDOW_DAYS = 14
