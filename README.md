@@ -215,7 +215,12 @@ with `--ignore-scripts`) into `/workspace/node_modules`, beside the repo rather 
 bind mount, so the packages are kept in the image. Node finds them from the repo, and their
 `.bin` is on PATH. Rebuild the image after pulling this (`docker build -f
 docker/sandbox.Dockerfile ...`). `REPOFIX_DOCKER_E2E=1 pytest tests/test_testrunner.py` checks
-a real jest repo end to end (needs Docker and network).
+a real jest repo end to end (needs Docker and network). The profile agent also reads `package.json`, eslint,
+prettier and `tsconfig.json` configs. JS tools always run as `npx --no-install <tool>`: plain
+`npx` would download any package with that name, and without TypeScript installed `npx tsc` is an
+unrelated package. eslint's default output and tsc's `file(line,col)` errors are read like ruff's;
+absolute paths are made repo-relative. `tsc -p .` is a whole-project check, run once when the
+change touches a JS/TS file. A tool the repo doesn't install is dropped at registration.
 
 If the server restarts mid-run, a run that hadn't started, or a single task (a feature, a
 described bug, a ticket, a registration) without an open PR, starts again from the beginning:

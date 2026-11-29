@@ -186,3 +186,72 @@ def test_docker_env_runs_a_real_jest_repo_offline(tmp_path):
             assert run.passed == {"src/sum.test.js::sum"} and run.failed == {"src/sum.test.js::sub"}
     finally:
         remove_image(tag)
+
+
+# ---- step 4: eslint / prettier / tsc as the repo's checks -------------------------------------------
+from coding_agent.web import profile as P  # noqa: E402
+
+ESLINT = """
+src/lint.js
+  1:7   error  'unused' is assigned a value but never used  no-unused-vars
+  2:29  error  'undefinedVar' is not defined                no-undef
+
+src/other.js
+  4:1  warning  Unexpected console statement  no-console
+
+✖ 3 problems (2 errors, 1 warning)
+"""
+TSC = """src/t.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.
+src/t.ts(2,40): error TS2322: Type 'string' is not assignable to type 'number'.
+"""
+
+
+def test_violations_read_eslint_and_tsc_output():
+    v = P.violations(ESLINT)
+    assert v == [("src/lint.js: 'unused' is assigned a value but never used no-unused-vars",
+                  "src/lint.js:1:7: 'unused' is assigned a value but never used no-unused-vars"),
+                 ("src/lint.js: 'undefinedVar' is not defined no-undef", "src/lint.js:2:29: 'undefinedVar' is not defined no-undef"),
+                 ("src/other.js: Unexpected console statement no-console", "src/other.js:4:1: Unexpected console statement no-console")]
+    t = P.violations(TSC)
+    assert [k for k, _ in t] == ["src/t.ts: error TS2322: Type 'string' is not assignable to type 'number'."] * 2
+    assert t[1][1].startswith("src/t.ts:2:40: error TS2322")
+    assert P.violations("Checking formatting...\n[warn] src/lint.js\n[warn] Code style issues found") == []
+
+
+def test_js_checks_are_normalized_safely():
+    prof, dropped = P.normalize({"checks": [
+        {"name": "eslint", "kind": "lint", "command": "npx eslint {files}", "extensions": [".js", ".ts"]},
+        {"name": "tsc", "kind": "types", "command": "npx --no-install tsc --noEmit --pretty false -p ."},
+        {"name": "prettier", "kind": "format", "command": "npx prettier --check ."}]})
+    by = {c["name"]: c for c in prof["checks"]}
+    assert by["eslint"]["command"] == "npx --no-install eslint {files}" and "scope" not in by["eslint"]
+    assert by["tsc"]["scope"] == "repo" and P.targets(by["tsc"], ["src/a.ts", "README.md"]) == ["."]
+    assert P.targets(by["tsc"], ["README.md"]) == [] and ".tsx" in by["tsc"]["extensions"]
+    assert "prettier" not in by and any("prettier" in d for d in dropped)          # format checks need {files}
+    assert P.broken(1, "npm error npx canceled due to missing packages and no YES option: [\"stylelint@18\"]")
+    assert P.broken(2, "Oops! Something went wrong! :(\nError [ERR_MODULE_NOT_FOUND]: Cannot find package '@eslint/js'")
+    assert "(whole project)" in P.conventions_text(prof)
+
+
+def test_the_gate_catches_a_new_eslint_error_reported_with_absolute_paths(tmp_path):
+    from contextlib import contextmanager
+    # a stand-in for eslint: stylish output with absolute paths, an error for each `var` it finds
+    tool = ('f="$1"; out=$(grep -n "\\bvar\\b" "$f" | cut -d: -f1 | while read n; do '
+            'printf "  %s:1  error  Unexpected var, use let or const instead  no-var\\n" "$n"; done); '
+            'if [ -n "$out" ]; then printf "\\n%s/%s\\n%s\\n" "$(pwd)" "$f" "$out"; exit 1; fi')
+    before, after = tmp_path / "before", tmp_path / "after"
+    for d, code in ((before, "var a = 1;\nlet b = 2;\n"), (after, "var a = 1;\nlet b = 2;\nvar c = 3;\n")):
+        (d / "src").mkdir(parents=True)
+        (d / "src" / "x.js").write_text(code)
+        (d / "lint.sh").write_text(tool)
+    check = {"name": "eslint", "kind": "lint", "command": "sh lint.sh {files}", "extensions": [".js"]}
+
+    @contextmanager
+    def env(path):
+        with RepoEnv(str(path), backend="local") as e:
+            yield e
+    res = P.gate(lambda: env(before), lambda: env(after), [check], ["src/x.js"])
+    [c] = res["checks"]
+    assert not res["passed"] and c["n_new"] == 1, c
+    assert "src/x.js: Unexpected var, use let or const instead no-var (1 more than before; now at lines 1, 3)" in c["new"][0]
+    assert "/tmp" not in c["new"][0] and "private" not in c["new"][0]              # absolute paths made relative

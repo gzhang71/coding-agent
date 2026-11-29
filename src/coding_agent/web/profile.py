@@ -35,18 +35,29 @@ from .analysis import _Prompt, _read_json, _text
 PROFILE_FILE = "scratch_profile.json"
 PROFILE_VERSION = 2            # bump to invalidate cached profiles when the format or prompt changes
 KINDS = ("lint", "format", "types")
+JS_EXTS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]
 MAX_CHECKS, MAX_RULES, MAX_INSTALL, MAX_LAYOUT = 6, 20, 10, 15
 _LOG = ".git/repofix-checks.log"
 _PIP_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*(\[[A-Za-z0-9_,\-]+\])?([=<>!~]=?[A-Za-z0-9_.*+\-]+)?$")
 _BROKEN = re.compile(r"command not found|No module named|unrecognized arguments|unknown option|"
-                     r"No such file or directory: '?(ruff|black|flake8|mypy|isort|pylint)", re.I)
+                     r"No such file or directory: '?(ruff|black|flake8|mypy|isort|pylint)|"
+                     r"npx canceled due to missing packages|could not determine executable to run|"
+                     r"Cannot find (module|package) '|ERR_MODULE_NOT_FOUND|Oops! Something went wrong", re.I)
 # path:line[:col]: message  (ruff, flake8, mypy, pylint --output-format=parseable, pycodestyle, ...)
 _VIOLATION = re.compile(r"^(?P<file>[\w./\-]+\.\w+):(?P<line>\d+)(?::(?P<col>\d+))?:?\s+(?P<msg>\S.*)$")
+# path(line,col): message  (tsc --pretty false)
+_TSC = re.compile(r"^(?P<file>[\w./\-]+\.\w+)\((?P<line>\d+),(?P<col>\d+)\):\s+(?P<msg>\S.*)$")
+# eslint's default "stylish" output: a file line, then indented "line:col  error|warning  message  rule"
+_STYLISH_FILE = re.compile(r"^(?P<file>/?[\w./\-]+\.\w+)$")
+_STYLISH_ITEM = re.compile(r"^\s+(?P<line>\d+):(?P<col>\d+)\s+(?:error|warning)\s+(?P<msg>\S.*?)\s*$")
 
 CONFIG_FILES = ("pyproject.toml", "setup.cfg", "tox.ini", ".flake8", ".pylintrc", "pylintrc", "mypy.ini",
                 ".mypy.ini", "ruff.toml", ".ruff.toml", ".isort.cfg", ".pre-commit-config.yaml", ".editorconfig",
                 "CONTRIBUTING.md", "CONTRIBUTING.rst", ".github/pull_request_template.md", "Makefile", "noxfile.py",
-                "AGENTS.md", "CLAUDE.md")
+                "AGENTS.md", "CLAUDE.md", "package.json", "tsconfig.json", ".eslintrc", ".eslintrc.js",
+                ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml", "eslint.config.js", "eslint.config.mjs",
+                "eslint.config.cjs", "eslint.config.ts", ".prettierrc", ".prettierrc.json", ".prettierrc.js",
+                "prettier.config.js", "prettier.config.mjs", "biome.json")
 CONFIG_GLOBS = (".github/workflows/*.yml", ".github/workflows/*.yaml")
 
 PROFILE_PROMPT = """You set up a profile of a repository: its coding conventions and a short map of how it
@@ -54,7 +65,8 @@ is organized. A coding agent (fixing bugs and adding features) and a code review
 it before they work on this repo. Work only from what the repo itself enforces, documents or shows.
 
 Look at: tool configs (pyproject.toml [tool.ruff], [tool.black], [tool.isort], [tool.mypy]; setup.cfg;
-tox.ini; .flake8; ruff.toml; mypy.ini; .pre-commit-config.yaml), CI workflows (.github/workflows: what CI
+tox.ini; .flake8; ruff.toml; mypy.ini; .pre-commit-config.yaml; for JavaScript / TypeScript: package.json
+scripts and devDependencies, eslint.config.* / .eslintrc*, .prettierrc*, tsconfig.json), CI workflows (.github/workflows: what CI
 runs is what is really enforced), Makefile / noxfile targets, CONTRIBUTING, the PR template, AGENTS.md /
 CLAUDE.md, and recent `git log --oneline -20` for the commit message style.
 
@@ -74,7 +86,14 @@ Rules for checks:
 - Only checks the repo actually configures or runs in CI or pre-commit. At most 6. No test commands.
 - `command` must contain `{files}`: it will be replaced by one file path, or by `.` for the whole
   repo. Use check-only modes that change nothing (`ruff format --check`, `black --check`,
-  `isort --check-only`). Prefer output in `path:line:col: message` form when the tool offers it.
+  `isort --check-only`, `prettier --check`). Prefer output in `path:line:col: message` form when the
+  tool offers it.
+- JavaScript / TypeScript tools run from the repo's own devDependencies, always as `npx --no-install
+  <tool>` (without --no-install, npx downloads a package of that name, and `npx tsc` without
+  typescript installed is an unrelated package): `npx --no-install eslint {files}`, `npx --no-install
+  prettier --check {files}`. A type check that needs the whole project is the one command without
+  {files}: `npx --no-install tsc --noEmit --pretty false -p .` with kind "types". Leave them out of
+  `install` (that is pip only): they are installed from package.json.
 - `install`: pip specs for the tools the checks need, pinned to the version the repo pins
   (pre-commit `rev`, CI, or dev requirements); leave out tools that `<tool> --version` shows are
   already installed. The sandbox has no network, so do not try to install anything yourself.
@@ -129,16 +148,20 @@ def normalize(raw: Any) -> tuple[dict, list[str]]:
         name, cmd = _text(c.get("name"), 40), _text(c.get("command"), 300)
         if not name or not cmd:
             continue
-        if "{files}" not in cmd or "\n" in cmd:
+        kind = c.get("kind") if c.get("kind") in KINDS else "lint"
+        if "\n" in cmd or ("{files}" not in cmd and kind != "types"):
             dropped.append(f"{name}: command must be one line containing {{files}}")
             continue
+        if re.match(r"^npx (?!--no-install\b|--no\b)", cmd):
+            cmd = "npx --no-install " + cmd[4:]     # never download a package that happens to have the name
         if name in seen:
             continue
         seen.add(name)
-        exts = [e if e.startswith(".") else "." + e for e in (c.get("extensions") or [".py"])
-                if isinstance(e, str) and re.fullmatch(r"\.?\w{1,8}", e)] or [".py"]
-        checks.append({"name": name, "kind": c.get("kind") if c.get("kind") in KINDS else "lint",
-                       "command": cmd, "extensions": exts, "source": _text(c.get("source"), 200)})
+        default = JS_EXTS if re.search(r"\b(npx|eslint|prettier|tsc|biome)\b", cmd) else [".py"]
+        exts = [e if e.startswith(".") else "." + e for e in (c.get("extensions") or default)
+                if isinstance(e, str) and re.fullmatch(r"\.?\w{1,8}", e)] or default
+        checks.append({"name": name, "kind": kind, "command": cmd, "extensions": exts,
+                       "source": _text(c.get("source"), 200), **({"scope": "repo"} if "{files}" not in cmd else {})})
     install = []
     for spec in raw.get("install") or []:
         spec = str(spec).strip()
@@ -172,16 +195,23 @@ def run_check(env: RepoEnv, check: dict, files: list[str], timeout: int = 300) -
     """Run one check once per target ('.' = whole repo). Returns {target: (returncode, output)}.
     Output goes to a file because exec output is capped."""
     cmd = check["command"].replace("{files}", '"$f"')
+    if check.get("scope") == "repo":
+        files = ["."]                              # a whole-project check (tsc -p .) runs once
     targets = " ".join(shlex.quote(f) for f in files)
-    script = (f': > {_LOG}\nfor f in {targets}; do\n  if [ -e "$f" ]; then\n    echo "@@@FILE $f" >> {_LOG}\n'
+    script = (f': > {_LOG}\necho "@@@ROOT $(pwd)" >> {_LOG}\nfor f in {targets}; do\n  if [ -e "$f" ]; then\n    echo "@@@FILE $f" >> {_LOG}\n'
               f'    ( {cmd} ) >> {_LOG} 2>&1\n    echo "@@@RC $?" >> {_LOG}\n  fi\ndone')
     r = env.run(script, timeout=timeout)
     try:
         log = env.sandbox.read_file(_LOG)
     except (FileNotFoundError, ValueError):
         log = r.output
-    out, cur, buf = {}, None, []
+    out, cur, buf, root = {}, None, [], None
     for line in log.splitlines():
+        if line.startswith("@@@ROOT ") and root is None:
+            root = line[8:].rstrip("/") + "/"      # tools that print absolute paths (eslint): make them relative
+            continue
+        if root and root != "/":
+            line = line.replace(root, "")
         if line.startswith("@@@FILE "):
             cur, buf = line[8:], []
         elif line.startswith("@@@RC ") and cur is not None:
@@ -195,13 +225,29 @@ def run_check(env: RepoEnv, check: dict, files: list[str], timeout: int = 300) -
 
 
 def violations(output: str) -> list[tuple[str, str]]:
-    """(key without line numbers, original line) for each `path:line[:col]: message` line."""
-    out = []
-    for line in output.splitlines():
-        m = _VIOLATION.match(line.strip())
+    """(key without line numbers, display line `path:line:col: message`) for each violation in
+    `path:line[:col]: message` form (ruff, flake8, mypy, ...), tsc's `path(line,col): message`, or
+    eslint's stylish blocks."""
+    out, cur = [], None
+    for raw in output.splitlines():
+        line = raw.strip()
+        m = _VIOLATION.match(line) or _TSC.match(line)
         if m:
-            path = m.group("file").removeprefix("./")
-            out.append((f"{path}: {m.group('msg').strip()}", line.strip()))
+            path, msg = m.group("file").removeprefix("./"), re.sub(r"\s+", " ", m.group("msg").strip())
+            out.append((f"{path}: {msg}", line if m.re is _VIOLATION else
+                        f"{path}:{m.group('line')}:{m.group('col')}: {msg}"))
+            continue
+        if raw and not raw[0].isspace() and _STYLISH_FILE.match(line):
+            cur = line.removeprefix("./")
+            continue
+        s = _STYLISH_ITEM.match(raw)
+        if s and cur:
+            msg = re.sub(r"\s+", " ", s.group("msg"))
+            out.append((f"{cur}: {msg}", f"{cur}:{s.group('line')}:{s.group('col')}: {msg}"))
+        elif not raw.strip():
+            continue
+        elif not (s or raw[:1].isspace()):
+            cur = None
     return out
 
 
@@ -258,7 +304,8 @@ def compare(check: dict, files: list[str], before: dict, after: dict) -> list[st
 
 
 def targets(check: dict, files: list[str]) -> list[str]:
-    return [f for f in files if any(f.endswith(e) for e in check.get("extensions") or [".py"])]
+    hit = [f for f in files if any(f.endswith(e) for e in check.get("extensions") or [".py"])]
+    return (["."] if hit else []) if check.get("scope") == "repo" else hit
 
 
 def gate(before_env: Callable, after_env: Callable, checks: list[dict], files: list[str], timeout: int = 600) -> dict:
@@ -294,7 +341,8 @@ def conventions_text(profile: dict | None) -> str:
     if profile.get("checks"):
         parts.append("Your change must not add violations of the repository's checks. Run them on the "
                      "files you change before you submit (replace {files} with the path):\n"
-                     + "\n".join(f"- {c['name']}: `{c['command']}`" for c in profile["checks"]))
+                     + "\n".join(f"- {c['name']}: `{c['command']}`" + (" (whole project)" if c.get("scope") == "repo" else "")
+                                 for c in profile["checks"]))
     return "\n\n".join(parts)
 
 
