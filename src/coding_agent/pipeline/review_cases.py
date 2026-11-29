@@ -137,14 +137,13 @@ def file_patch(path: str, old: str | None, new: str) -> str:
 def run_tests(repo: str, base: str, files: dict[str, str], old: dict[str, str | None], test_cmd: str,
               backend: str) -> set[str] | None:
     """Failing test ids with `files` written over the base; None when the suite can't be read."""
-    from ..web.jobs import parse_pytest, pytest_cmd
+    from ..testrunner import run as run_tests
 
     patch = "".join(file_patch(p, old.get(p), t) for p, t in files.items())
     with RepoEnv(repo, base, backend=backend) as env:
         if patch:
             env.apply_patch(patch)
-        r = env.run(pytest_cmd(test_cmd), timeout=900)
-    run = parse_pytest(r.output, r.returncode)
+        run = run_tests(env, test_cmd, None, 900)
     if not run.passed and not run.failed:
         return None
     return run.failed

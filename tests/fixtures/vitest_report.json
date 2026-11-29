@@ -1,0 +1,37 @@
+{
+ "testResults": [
+  {
+   "name": "/work/repo/src/broken.test.js",
+   "status": "failed",
+   "message": "Failed to parse source for import analysis because the content contains invalid JS syntax. If you are using JSX, make sure to name the file with the .jsx or .tsx extension.",
+   "assertionResults": []
+  },
+  {
+   "name": "/work/repo/src/v.test.js",
+   "status": "failed",
+   "message": "",
+   "assertionResults": [
+    {
+     "fullName": "math sum adds",
+     "title": "sum adds",
+     "status": "passed",
+     "ancestorTitles": [
+      "math"
+     ],
+     "failureMessages": []
+    },
+    {
+     "fullName": "math sub's minus",
+     "title": "sub's minus",
+     "status": "failed",
+     "ancestorTitles": [
+      "math"
+     ],
+     "failureMessages": [
+      "AssertionError: expected 4 to be 2 // Object.is equality\n    at /work/repo/src/v.test.js:5:49\n    at /work/repo/node_modules/runner.js"
+     ]
+    }
+   ]
+  }
+ ]
+}

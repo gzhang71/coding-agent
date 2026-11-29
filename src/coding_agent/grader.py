@@ -21,8 +21,9 @@ class GradeResult:
 
 
 def _run_tests(env: RepoEnv, test_cmd: str, test_ids: list[str]) -> dict[str, bool]:
-    # one process per test keeps results unambiguous
-    return {tid: env.run(f"{test_cmd} {tid}", timeout=300).returncode == 0 for tid in test_ids}
+    # one process per test keeps results unambiguous; jest / vitest ids go through their reporter
+    from .testrunner import run_ids
+    return run_ids(env, test_cmd, test_ids, timeout=300)
 
 
 def grade(demo: Demo, candidate_patch: str, dataset_root: str | Path = ".") -> GradeResult:

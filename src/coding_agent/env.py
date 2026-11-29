@@ -20,13 +20,17 @@ from .tools import ToolState, execute_tool
 _PATCH_FILE = ".git/repofix-incoming.patch"
 _DIFF_FILE = ".git/repofix-outgoing.diff"
 _SCRATCH_EXCLUDES = "':(exclude)scratch_*' ':(exclude)**/scratch_*'"   # agent repro scripts never ship
-_TEST_EXCLUDES = "':(exclude)tests/**' ':(exclude)**/test_*.py' ':(exclude)**/*_test.py' " + _SCRATCH_EXCLUDES
+_TEST_EXCLUDES = ("':(exclude)tests/**' ':(exclude)test/**' ':(exclude)**/test_*.py' ':(exclude)**/*_test.py' "
+                  "':(exclude)**/__tests__/**' ':(exclude)**/*.test.*' ':(exclude)**/*.spec.*' " + _SCRATCH_EXCLUDES)
+_JS_TEST = re.compile(r"\.(test|spec)\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$")
 
 
 def is_test_path(path: str) -> bool:
-    """The files `diff()` leaves out of a fix: tests/**, test_*.py, *_test.py."""
+    """The files `diff()` leaves out of a fix: tests/**, test/**, test_*.py, *_test.py, and the JS / TS
+    conventions __tests__/**, *.test.*, *.spec.*."""
     name = path.rsplit("/", 1)[-1]
-    return path.startswith("tests/") or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+    return (path.startswith(("tests/", "test/")) or (name.startswith("test_") and name.endswith(".py"))
+            or name.endswith("_test.py") or "/__tests__/" in f"/{path}" or bool(_JS_TEST.search(name)))
 
 
 def split_patch(patch: str) -> tuple[str, str]:

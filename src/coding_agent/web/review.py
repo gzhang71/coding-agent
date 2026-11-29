@@ -686,6 +686,11 @@ class ReviewRunner(JobRunner):
         diff = git(repo, "diff", "--no-color", merge_base, head)
         (self.store.dir(r) / "pr.diff").write_text(diff)
         r.repo.update(base_sha=merge_base, head_sha=head, base_branch=r.pr["base_ref"])
+        from .jobs import detect_test_cmd
+        js = detect_test_cmd(r.config.test_cmd, repo)
+        if js:
+            r.config.test_cmd = js
+            self._log(r, f"JavaScript / TypeScript repo: running its tests with `{js}`")
         r.category = classify([f["filename"] for f in r.pr["files"]], diff, r.pr["title"])
         self._log(r, f"head {head[:10]}, merge base {merge_base[:10]}; kind of change: {r.category}")
         self._history(r, repo, merge_base)
@@ -806,7 +811,7 @@ class ReviewRunner(JobRunner):
         self._check(r)
         if cfg.run_tests:
             with self._base_env(r) as env:
-                before = run_suite(env, pytest_cmd(cfg.test_cmd), cfg.test_timeout)
+                before = run_suite(env, cfg.test_cmd, cfg.test_timeout)
             self._check(r)
             after, cov = self._head_tests(r, diff)
             usable = after.parsed or after.returncode in (0, 5)
@@ -836,7 +841,7 @@ class ReviewRunner(JobRunner):
         cc = coverage_cmd(cfg.test_cmd)
         with self._env(r) as env:
             if cc:
-                run = run_suite(env, pytest_cmd(cc), cfg.test_timeout)
+                run = run_suite(env, cc, cfg.test_timeout)
                 if "No module named coverage" not in run.output:
                     env.run("python -m coverage json --data-file=.git/repofix.coverage -o .git/repofix-cov.json -q", timeout=120)
                     try:
@@ -845,7 +850,7 @@ class ReviewRunner(JobRunner):
                     except (FileNotFoundError, ValueError):
                         cov = {"unknown": "coverage didn't produce a report"}
                     return run, cov
-            run = run_suite(env, pytest_cmd(cfg.test_cmd), cfg.test_timeout)
+            run = run_suite(env, cfg.test_cmd, cfg.test_timeout)
             return run, {"unknown": "coverage isn't installed in the sandbox" if cc else "not a pytest command"}
 
     def _task(self, r: Review, diff: str) -> str:

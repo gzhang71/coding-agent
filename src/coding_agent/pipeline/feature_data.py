@@ -126,17 +126,18 @@ def with_hints(statement: str, hints: list[str]) -> str:
 
 
 def _test_files(tests_patch: str) -> list[str]:
-    return re.findall(r"^diff --git a/\S+ b/(\S+\.py)$", tests_patch, re.M)
+    from ..env import is_test_path
+    files = re.findall(r"^diff --git a/\S+ b/(\S+)$", tests_patch, re.M)
+    return [f for f in files if is_test_path(f) and re.search(r"\.(py|[cm]?[jt]sx?)$", f)]
 
 
 def _run(repo: str, base: str, patches: list[str], test_cmd: str, files: list[str], backend: str) -> dict[str, bool]:
-    from ..web.jobs import parse_pytest, pytest_cmd
+    from ..testrunner import run as run_tests
 
     with RepoEnv(repo, base, backend=backend) as env:
         for p in patches:
             env.apply_patch(p)
-        r = env.run(pytest_cmd(test_cmd, files), timeout=900)
-    run = parse_pytest(r.output, r.returncode)
+        run = run_tests(env, test_cmd, files, 900)
     return {**{t: False for t in run.failed}, **{t: True for t in run.passed}}
 
 

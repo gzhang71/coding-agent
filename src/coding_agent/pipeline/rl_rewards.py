@@ -119,14 +119,15 @@ def repro_check(patched_rc: dict[str, int], base: dict[str, tuple[int, str]]) ->
 
 # ---- tests bonus (features) ----------------------------------------------------------------------
 def _test_files(tests_patch: str) -> list[str]:
-    return re.findall(r"^diff --git a/\S+ b/(\S+\.py)$", tests_patch, re.M)[:MAX_SCRIPTS]
+    from ..env import is_test_path
+    files = re.findall(r"^diff --git a/\S+ b/(\S+)$", tests_patch, re.M)
+    return [f for f in files if is_test_path(f) and re.search(r"\.(py|[cm]?[jt]sx?)$", f)][:MAX_SCRIPTS]
 
 
 def _run_tests(env, test_cmd: str, files: list[str], timeout: int) -> dict[str, bool]:
-    from ..web.jobs import parse_pytest, pytest_cmd
+    from ..testrunner import run as run_tests
 
-    r = env.run(f"timeout {timeout} {pytest_cmd(test_cmd, files)}", timeout=timeout + 30)
-    run = parse_pytest(r.output, r.returncode)
+    run = run_tests(env, test_cmd, files, timeout)
     return {**{t: False for t in run.failed}, **{t: True for t in run.passed}}
 
 

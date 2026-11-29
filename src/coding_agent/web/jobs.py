@@ -63,6 +63,7 @@ from typing import Any, Callable
 from ..agent import feature_task, run_agent
 from ..env import RepoEnv, is_test_path, split_patch  # noqa: F401 - re-exported for callers and tests
 from ..pipeline.parallel import pmap
+from ..testrunner import TestRun, _q, command as pytest_cmd, parse_pytest  # noqa: F401 - re-exported
 from .analysis import bug_report, find_bugs, review_bug
 from .profile import (ProfileStore, update_layout, baseline, build_profile, changed_files, config_fingerprint,
                       gate, install_script, lint_feedback, parse_user_rules)
@@ -75,59 +76,18 @@ MAX_DESCRIPTION = 20_000
 REVIEWABLE = ("needs_review", "rejected")   # findings waiting for the user
 TERMINAL = ("done", "failed", "cancelled")
 BUG_BUSY = ("approved", "fixing", "checking", "verifying", "reviewing")
-_OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED) (\S+)")
 _SECTION = re.compile(r"^_{3,} (.+?) _{3,}$")
 
 
-# ---- test-output parsing ----------------------------------------------------------------------
-@dataclass
-class TestRun:
-    returncode: int
-    passed: set[str]
-    failed: set[str]           # FAILED + ERROR (collection errors use the file as id)
-    output: str
-    timed_out: bool = False
-
-    @property
-    def parsed(self) -> bool:
-        return bool(self.passed or self.failed)
-
-
-def pytest_cmd(test_cmd: str, ids: list[str] | None = None) -> str:
-    cmd = test_cmd
-    if "pytest" in cmd:
-        cmd += " -rA --tb=short --color=no"
-    if ids:
-        cmd += " " + " ".join(_q(i) for i in ids)
-    return cmd
-
-
-def _q(s: str) -> str:
-    return "'" + s.replace("'", "'\\''") + "'"
-
-
-def parse_pytest(output: str, returncode: int = 0, timed_out: bool = False) -> TestRun:
-    passed, failed = set(), set()
-    for line in output.splitlines():
-        m = _OUTCOME.match(line)
-        if m:
-            (failed if m.group(1) in ("FAILED", "ERROR") else passed if m.group(1) != "SKIPPED" else set()).add(
-                m.group(2))
-    return TestRun(returncode, passed, failed, output, timed_out)
-
-
+# ---- tests (testrunner.py: pytest, jest, vitest) ------------------------------------------------
 _LOG = ".git/repofix-tests.log"
 
 
-def run_suite(env: RepoEnv, cmd: str, timeout: int) -> TestRun:
-    """Run tests with output going to a file: exec output is capped (8 KB) and big suites would
-    lose the failure details we put in the problem statement."""
-    r = env.run(f"( {cmd} ) > {_LOG} 2>&1", timeout=timeout)
-    try:
-        out = env.sandbox.read_file(_LOG)
-    except (FileNotFoundError, ValueError):
-        out = r.output
-    return parse_pytest(out, r.returncode, r.timed_out)
+def run_suite(env: RepoEnv, test_cmd: str, timeout: int, ids: list[str] | None = None) -> TestRun:
+    """Run the repo's tests (or `ids`) with output going to a file: exec output is capped (8 KB)
+    and big suites would lose the failure details we put in the problem statement."""
+    from ..testrunner import run
+    return run(env, test_cmd, ids, timeout, log=_LOG)
 
 
 def failure_sections(output: str) -> dict[str, str]:
@@ -624,7 +584,7 @@ class JobRunner:
         with self._env(job) as env:
             if patch:
                 env.apply_patch(patch)
-            return run_suite(env, pytest_cmd(job.config.test_cmd, ids), job.config.test_timeout)
+            return run_suite(env, job.config.test_cmd, job.config.test_timeout, ids)
 
     def _run(self, job: Job) -> None:
         cfg = job.config
@@ -653,6 +613,10 @@ class JobRunner:
             job.repo.update(base_branch=base_branch, base_sha=git(repo, "rev-parse", "HEAD").strip(),
                             can_open_prs=forge.can_open_prs)
             self._log(job, f"cloned {base_branch} @ {job.repo['base_sha'][:10]}")
+            js = detect_test_cmd(cfg.test_cmd, repo)
+            if js:
+                cfg.test_cmd = js
+                self._log(job, f"JavaScript / TypeScript repo: running its tests with `{js}`")
 
             if self.backend == "docker" and self.build_image is not None:
                 self._stage(job, "setup", "installing dependencies into a sandbox image (network on, one time)")
@@ -975,7 +939,8 @@ class JobRunner:
             groups.setdefault(tid.split("::")[0], []).append(tid)
         bugs = []
         for i, (path, ids) in enumerate(sorted(groups.items()), 1):
-            detail = "\n\n".join(s for s in (_section_for(t, sections) for t in ids[:5]) if s)[:6000]
+            detail = "\n\n".join(s for s in (_section_for(t, sections) or run.messages.get(t, "")
+                                              for t in ids[:5]) if s)[:6000]
             names = ", ".join(t.split("::")[-1] for t in ids[:3]) + (f" (+{len(ids) - 3} more)" if len(ids) > 3 else "")
             ps = ("The following tests fail on the current code:\n\n" + "\n".join(f"  - {t}" for t in ids)
                   + (f"\n\nFailure output:\n```\n{detail}\n```" if detail else "")
@@ -1296,6 +1261,17 @@ def sensitive_paths(patch: str) -> list[str]:
     """Files in `patch` that run in CI or deployment, or hold credentials."""
     files = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch or "", re.M)
     return sorted({f for f in files if SENSITIVE.search(f)})
+
+
+def detect_test_cmd(test_cmd: str, repo: Path) -> str | None:
+    """The JS test command for a repo whose user left the Python default and that has no Python
+    project files, else None (keep what was given)."""
+    from ..testrunner import js_test_cmd
+    if test_cmd != DEFAULT_TEST_CMD:
+        return None
+    if any((repo / f).exists() for f in ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini")):
+        return None
+    return js_test_cmd(repo)
 
 
 REVERT_WINDOW_DAYS = 14

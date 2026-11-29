@@ -1,0 +1,44 @@
+{
+ "testResults": [
+  {
+   "name": "/work/repo/src/sum.test.js",
+   "status": "failed",
+   "message": "  \u25cf math \u203a sub's minus\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 2\n    Received: 4\n\n      2 | describe(\"math\", () => {\n      3 |   test(\"sum adds\", () => { expect(sum(1, 2)).toBe(3); });\n    > 4 |   test(\"sub's minus\", () => { expect(sub(3, 1)).toBe(2); });\n        | ",
+   "assertionResults": [
+    {
+     "fullName": "math sum adds",
+     "title": "sum adds",
+     "status": "passed",
+     "ancestorTitles": [
+      "math"
+     ],
+     "failureMessages": []
+    },
+    {
+     "fullName": "math sub's minus",
+     "title": "sub's minus",
+     "status": "failed",
+     "ancestorTitles": [
+      "math"
+     ],
+     "failureMessages": [
+      "Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 2\nReceived: 4\n    at Object.toBe (/work/repo/src/sum.test.js:4:49)\n    at Promise.then.completed (/work/repo/node_modules/runner.js"
+     ]
+    },
+    {
+     "fullName": "later",
+     "title": "later",
+     "status": "pending",
+     "ancestorTitles": [],
+     "failureMessages": []
+    }
+   ]
+  },
+  {
+   "name": "/work/repo/src/broken.test.js",
+   "status": "failed",
+   "message": "  \u25cf Test suite failed to run\n\n    Jest encountered an unexpected token\n\n    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax, or when Jest is not configured to support such syntax.\n\n    Out of the box Jest supports Babel, which will",
+   "assertionResults": []
+  }
+ ]
+}
