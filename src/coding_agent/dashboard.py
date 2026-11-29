@@ -95,10 +95,15 @@ AGENT_INFO = {
     "review": {"name": "Review agent", "metric": "Correct decisions",
                "desc": "buggy PR: the bug caught and the PR not approved · clean PR: approved",
                "how": "repo-fix review-bench data/review_bench/CASES.jsonl --yes"},
-    "triage": {"name": "Triage", "metric": "–", "desc": "no benchmark yet: triage only holds a run back when a ticket is vague",
-               "how": None},
+    "triage": {"name": "Triage", "metric": "Right calls",
+               "desc": "clear tickets built and vague tickets held back with questions (labelled tickets on the repo)",
+               "how": "python scripts/make_triage_cases.py, then repo-fix triage-bench data/triage/demo_shop.jsonl --yes"},
 }
 AGENT_METRICS = {   # (key in run.metrics, label, format)
+    "triage": [("clear_built_pct", "Clear tickets built", "pct"), ("vague_held_pct", "Vague tickets held", "pct"),
+               ("questions_on_target_pct", "Questions on target", "pct"), ("questions_per_held", "Questions per held ticket", "num"),
+               ("assumptions_per_built", "Assumptions per built ticket", "num"),
+               ("no_verdict", "Verdicts not written (count as clear)", "num")],
     "review": [("recall_pct", "Bug recall", "pct"), ("false_approve_pct", "False approvals", "pct"),
                ("clean_approve_pct", "Clean PRs approved", "pct"), ("clean_noise_per_pr", "Noise per clean PR", "num"),
                ("usd", "Cost", "usd")],

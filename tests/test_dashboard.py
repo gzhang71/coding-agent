@@ -126,7 +126,7 @@ def test_agent_report_follows_kept_changes_and_attributes_them(history):
     assert gate["lo"] <= gate["delta"] <= gate["hi"] and gate["fixed"] == 2
     assert {m["module"]: round(m["delta"], 3) for m in fix["modules"]} == {"submit gate": 0.2, "step budget": 0.1, "best-of-n": 0.2}
     others = {a["agent"]: a for a in data["agents"]}
-    assert others["review"]["runs"] == [] and others["triage"]["how"] is None
+    assert others["review"]["runs"] == [] and "triage-bench" in others["triage"]["how"]
     html = DB.render_html(data)
     assert "Backtest report" in html and "agent-tabs" in html and "__AGENTS_JS__" not in html
 

@@ -11,5 +11,7 @@
   {"run": "student v3 scaffold, 50 steps, 3 samples", "agent": "fix", "parent": "student v3 scaffold, 40 steps, 3 samples", "adopted": true, "module": "step budget", "change": "40 -> 50 steps"},
   {"run": "student v3 scaffold, 50 steps, best-of-3", "agent": "fix", "parent": "student v3 scaffold, 50 steps, 3 samples", "adopted": true, "module": "best-of-n + reranker", "change": "3 candidates per instance; the execution reranker picks one"},
   {"run": "feature baseline: student (demo shop)", "agent": "feature", "module": "baseline", "adopted": true, "change": "student, v3 scaffold, 50 steps, 3 samples; 8 hand-written demo-shop features"},
-  {"run": "feature teacher reference (demo shop)", "agent": "feature", "module": "teacher reference", "change": "Claude Opus 5.5 on the same tasks"}
+  {"run": "feature teacher reference (demo shop)", "agent": "feature", "module": "teacher reference", "change": "Claude Opus 5.5 on the same tasks"},
+  {"run": "opus-baseline", "agent": "triage", "module": "baseline", "adopted": true, "change": "web app triage prompt, Opus, up to 12 read-only steps; 13 clear + 8 vague demo-shop tickets"},
+  {"run": "student-comparison", "agent": "triage", "module": "model: student", "parent": "opus-baseline", "adopted": false, "change": "the 30B student instead of Opus (same prompt and steps); 9 of 21 verdicts never written"}
 ]

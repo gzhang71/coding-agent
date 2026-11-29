@@ -238,3 +238,46 @@ Runs: `20261128-213543-5f7cd1` (student, the baseline) and `20261128-213815-eafd
   (`PASS_TO_PASS` was empty), so breaking the rest of the suite went unnoticed. `PASS_TO_PASS` now
   covers the whole suite. The "before" run is split in two because pytest aborts the whole session
   when the new tests can't import.
+
+## 2026-11-28: triage baseline (demo shop, labelled tickets)
+
+Triage reads a ticket next to the code and either builds it or holds it back with questions
+(web/triage.py). Until now it had no benchmark. `scripts/make_triage_cases.py` writes 21 labelled
+tickets for the demo shop at its release commit, in `data/triage/demo_shop.jsonl`:
+- **13 clear:** the 8 feature tickets, 4 short ones (short isn't vague), and 1 informal ticket the
+  code settles.
+- **8 vague:** each leaves open a decision that changes the result: how coupons combine, what
+  "correct" rounding means, who counts as a loyal customer, what reserved stock does to availability.
+  Each lists its open points as topics, with a pattern a good question would match.
+
+Run with `repo-fix triage-bench`, the same call the web app makes, with the ticket fenced as
+untrusted text.
+
+| | Opus 5.5 (the web app's default; baseline) | Student (30B) |
+|---|---|---|
+| **Right calls** | **21 / 21** | 17 / 21 (81%) |
+| Clear tickets built | 13 / 13 | 13 / 13 |
+| Vague tickets held | 8 / 8 | 4 / 8 |
+| Questions on target (vague) | 8 / 8 | 4 / 8 |
+| Questions per held ticket / assumptions per built ticket | 3.75 / 4.15 | 3.0 / 0.65 |
+| **Verdicts never written** | 0 | **9 / 21** |
+
+Runs: `opus-baseline` and `student-comparison` (`runs/triage/*/results.json`).
+
+- **Opus is at the ceiling of this set.** It can catch a regression in the prompt, not show progress.
+- **The first run caught a label of mine.** I had written "removing too much stock shouldn't break
+  things" as vague. Opus built it, and its stated assumption quoted `Inventory.remove`'s docstring
+  and an existing test: raise `OutOfStockError` and leave stock unchanged. The code settles the
+  question, which is what triage is asked to check. The ticket is now a clear case, and a reserved-
+  stock ticket that the code doesn't settle took its place.
+- **The student mostly fails silently, not wrongly.** It never wrote a verdict on 9 of the 21
+  tickets, usually because it ran out of its 12 steps.
+  - **Why that's hidden:** triage counts a missing verdict as "clear", so a broken check doesn't
+    block every run.
+  - **Where it shows:** 3 of its 4 wrong calls are vague tickets it built because it never answered.
+  - **When it did answer:** 11 of 12 calls were right. Its one real miss built the reserved-stock
+    ticket on guesses ("available = total − reserved").
+  - **What the benchmark now reports:** `no_verdict` and `vague_built_without_verdict`, so a silent
+    failure can't pass for a pass-through.
+- **Decision:** triage stays on Opus. If it ever runs on the student, the step budget or the failure
+  default has to change first.

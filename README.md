@@ -483,6 +483,15 @@ The stages, in order:
       each reproduced on the original code too. Two cases is too few to compare models with; repos
       with more tests give more cases.
 
+18. **`triage-bench`**: the triage agent on labelled tickets (`scripts/make_triage_cases.py` writes
+    21 for the demo shop: 13 clear, 8 vague with the open points a good question would raise).
+    - **Scores:** right calls (clear tickets built, vague ones held), questions on target, questions
+      and assumptions per ticket.
+    - **Verdicts never written:** triage counts a missing verdict as "clear", so the benchmark
+      counts these separately. A model that runs out of steps would otherwise look like one that
+      waves vague tickets through.
+    - **Recorded** in the run database as agent `triage`.
+
 **Promoting a new adapter** (`repo-fix promote`, no model calls). A deployed adapter becomes the
 default only if it passes held-out checks; before this, switching was a hand edit of
 `configs/models.yaml`. `--role coding` runs the forgetting gate on the dev bugs, plus held-out
@@ -545,7 +554,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 |---|---|
 | Clean and split | `audit` (validation, flakiness, dedup incl. semantic, leakage, secrets/PII), `split`, `eval-set` |
 | Training data | `distill`, `mix`, `sft-mix`, `aux-tasks`, `prefs`, `augment`, `onpolicy-distill`, `difficulty-weights` |
-| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote`, `rl-outcomes`, `bugfind-cases`, `rl-bugfind-rollouts` |
+| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote`, `rl-outcomes`, `bugfind-cases`, `rl-bugfind-rollouts`, `triage-bench` |
 | Retrieval | `retrieval-index`, `retrieve` (hybrid TF-IDF + embeddings) |
 | Training | `distill-signal`, `token-distill`, `export-chat-ft`, `fireworks-deploy`, `student-train` |
 
