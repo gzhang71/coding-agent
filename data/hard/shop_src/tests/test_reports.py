@@ -43,5 +43,7 @@ def test_units_by_sku(catalog):
 
 
 def test_csv():
-    text = to_csv([{"sku": "tee", "net": Decimal("5"), "note": "a, b"}], ["sku", "net", "note", "x"])
+    text = to_csv(
+        [{"sku": "tee", "net": Decimal("5"), "note": "a, b"}], ["sku", "net", "note", "x"]
+    )
     assert text == 'sku,net,note,x\ntee,5.00,"a, b",\n'

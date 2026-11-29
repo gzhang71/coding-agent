@@ -26,7 +26,9 @@ repro-only submit gate, scratch-script use rose from 37 to 85 episodes and parti
 Single-sample scores have ranged from 83% to 88% across scaffold variants, so differences of a few
 points are within noise (see the correction in BASELINE.md). The training steps in CHANGELOG
 "Unreleased" are implemented and tested offline but not yet run.
-The seed set is close to its ceiling. Add harder instances before relying on small gains.
+The seed set is close to its ceiling. The hard sets (below) are not, for the student: 77% on
+hard bugs, 72% on hard features, 11/20 on hard triage. Opus is still at 100% on every hard set
+(see BASELINE.md, 2026-11-29).
 
 ## Architecture
 
@@ -301,6 +303,13 @@ The server listens on localhost only. Anyone who can reach it can push with your
 repo-fix validate data/demos/seed.jsonl                       # gold patches flip hidden tests (free)
 repo-fix eval data/demos/seed.jsonl --model claude-opus-5-5 --workers 6 --label "teacher baseline"
 repo-fix eval data/demos/seed.jsonl --model student --workers 8 --label "student baseline"
+# hard sets for every agent, on a larger shop (scripts/make_hard_sets.py builds the repo first)
+python scripts/make_hard_sets.py --ruff ruff
+repo-fix eval data/demos/hard.jsonl --model student --samples 3 --temperature 0.7
+repo-fix eval data/features/hard_shop.jsonl --model student --samples 3 --temperature 0.7
+repo-fix rl-bugfind-rollouts data/bugfind/hard_shop.jsonl --model claude-opus-5-5 --eval --yes
+repo-fix review-bench data/review_bench/hard_shop.jsonl --model claude-opus-5-5 --yes
+repo-fix triage-bench data/triage/hard_shop.jsonl --repo data/hard/shop_repo --model claude-opus-5-5 --yes
 # noise-aware: mean pass@1 over 3 samples, plus pass@3 (the best-of-n ceiling)
 repo-fix eval runs/splits/dev.jsonl --model student --samples 3 --temperature 0.7
 # best-of-n with the execution reranker (reports chosen vs oracle accuracy)
@@ -583,9 +592,11 @@ src/coding_agent/
   web/            `repo-fix serve`: jobs, GitHub forge, HTTP server, static UI
 scripts/
   build_seed_dataset.py, seed_specs/     the 100 seed instances
+  make_hard_sets.py, hard_specs/         the hard sets (fix, feature, bug-finding, review, triage)
   train_lora.py                          LoRA training: sft, dpo, pg (GRPO), tokenkl, gkd; retention KL anchor
   interpolate_lora.py                    scale an adapter toward the base (WiSE-FT)
   eval_retrieval_paraphrase.py           retrieval backend comparison
 docker/sandbox.Dockerfile                sandbox image
 data/demos/seed.jsonl, data/repos/       100 validated demos + their repos
+data/hard/shop_src/                      shopcart 0.4, the codebase the hard sets are built on
 ```

@@ -57,7 +57,7 @@ def rate(weight_g: int, region: str) -> Decimal:
     z = zone(region)
     if weight_g == 0:
         return ZERO
-    for limit, price in zip(BRACKETS, PRICES[z]):
+    for limit, price in zip(BRACKETS, PRICES[z], strict=True):
         if weight_g <= limit:
             return price
     over = weight_g - BRACKETS[-1]

@@ -27,8 +27,14 @@ def daily_summary(orders: list[Order], day: date) -> dict:
     refunded = sum((o.refunded for o in counted), ZERO)
     units = sum(sum(o.units.values()) for o in counted)
     average = to_cents(gross / len(counted)) if counted else ZERO
-    return {"orders": len(counted), "units": units, "gross": gross, "refunded": refunded,
-            "net": gross - refunded, "average": average}
+    return {
+        "orders": len(counted),
+        "units": units,
+        "gross": gross,
+        "refunded": refunded,
+        "net": gross - refunded,
+        "average": average,
+    }
 
 
 def units_by_sku(orders: list[Order]) -> dict[str, int]:

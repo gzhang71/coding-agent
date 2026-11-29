@@ -9,7 +9,7 @@ from shopcart.pricing import to_cents
 
 @dataclass(frozen=True)
 class LineItem:
-    """One product line in a cart: the product, its quantity and the unit price for that quantity."""
+    """One product line in a cart: the product, its quantity and the unit price for it."""
 
     product: Product
     qty: int

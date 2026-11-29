@@ -80,11 +80,14 @@ def quote(cart: Cart, region: str, coupon: Coupon | None = None, points: int = 0
     discount = subtotal - apply_discount(subtotal, coupon.percent) if coupon else ZERO
     totals = [line.total for line in lines]
     shares = allocate(discount, totals) if discount else [ZERO] * len(lines)
-    discounted = [t - s for t, s in zip(totals, shares)]
+    discounted = [t - s for t, s in zip(totals, shares, strict=True)]
     merchandise = subtotal - discount
 
     ship = shipping.cost(cart.weight_g(), region, merchandise)
-    line_tax = [tax.tax_on(d, region, line.product.tax_class) for d, line in zip(discounted, lines)]
+    line_tax = [
+        tax.tax_on(d, region, line.product.tax_class)
+        for d, line in zip(discounted, lines, strict=True)
+    ]
     ship_tax = tax.shipping_tax(ship, region)
     all_tax = sum(line_tax, ZERO) + ship_tax
 
@@ -96,7 +99,7 @@ def quote(cart: Cart, region: str, coupon: Coupon | None = None, points: int = 0
 
     qlines = tuple(
         QuoteLine(line.sku, line.qty, t, s, lt, ps)
-        for line, t, s, lt, ps in zip(lines, totals, shares, line_tax, point_shares)
+        for line, t, s, lt, ps in zip(lines, totals, shares, line_tax, point_shares, strict=True)
     )
     total = merchandise + ship + all_tax - points_value
     return Quote(region, qlines, subtotal, discount, ship, ship_tax, all_tax, points_value, total)

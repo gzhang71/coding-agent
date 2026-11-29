@@ -69,7 +69,9 @@ def build_env_image(repo: Path, tag: str, setup_cmd: str | None = None, base_ima
             c = subprocess.run(["docker", "commit", "--change", "ENV HOME=/tmp", "--change", f"ENV PATH={IMAGE_PATH}",
                                 name, tag],
                                capture_output=True, text=True, timeout=300)
-            if c.returncode != 0:
+            # two workers can build the same cache key at once; the loser's commit fails with
+            # "already exists", and the winner's image is the same environment
+            if c.returncode != 0 and not ("already exists" in c.stderr.lower() and image_exists(tag)):
                 raise SetupError(f"docker commit failed: {c.stderr.strip()}")
         except subprocess.TimeoutExpired:
             raise SetupError(f"setup timed out after {timeout}s") from None

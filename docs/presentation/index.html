@@ -250,7 +250,7 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
     <div class="card rev"><h3>Plugs onto any repo</h3><ul><li>Paste a repo or PR URL; a sandbox image is built once</li><li>Learns each repo's <b>conventions</b> (lint, format, rules)</li><li>Reviews in <b>your voice</b>; auto-post is earned, not assumed</li></ul></div>
     <div class="card train"><h3>Measurable and cheap to iterate</h3><ul><li>Every call through an <b>LLM cache</b>: reruns are free and paired</li><li>Run database + dashboard for every eval</li><li>Distillation, SFT/DPO on LoRA, RL, all one command each</li></ul></div>
   </div>
-  <div class="note">All five agents have a baseline (fix, feature, bug-finding, review, triage), most near their benchmark's ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 641 tests.</div>
+  <div class="note">All five agents have a baseline (fix, feature, bug-finding, review, triage), most near their benchmark's ceiling; the hard sets separate the student (77% fix, 72% feature) but not Opus (100% on all five). Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 668 tests.</div>
 </section>
 
 <section class="slide" data-title="APIs">
@@ -478,6 +478,26 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   root.appendChild(tot);
 })();
 </script>
+
+<section class="slide" data-title="Hard sets">
+  <div class="kicker">Baselines · hard sets</div>
+  <h2>A bigger shop and harder cases: the student drops, Opus doesn't</h2>
+  <div class="grid" style="grid-template-columns: 1.55fr 1fr; gap:16px">
+    <table class="dense-t base-t">
+      <tr><th>Agent</th><th>Hard set (shopcart 0.4: 15 modules, 61 tests)</th><th>Opus 5.5</th><th>Student</th></tr>
+      <tr><td><span class="tag t-fix">Fix</span></td><td>10 bugs reported as symptoms, cause away from the symptom</td><td><b>10 / 10</b></td><td><b>76.7%</b> <span style="opacity:.7">(seed ~87%)</span></td></tr>
+      <tr><td><span class="tag t-fix">Feature</span></td><td>6 multi-module tickets, whole suite as guard</td><td><b>6 / 6</b></td><td><b>72.2%</b> <span style="opacity:.7">(demo 95.8%)</span></td></tr>
+      <tr><td><span class="tag t-warn">Bug-finding</span></td><td>10 planted bugs in 10 modules, each caught by &le; 3 tests</td><td><b>10 / 10</b>, 0 false alarms</td><td>&ndash;</td></tr>
+      <tr><td><span class="tag t-rev">Review</span></td><td>7 buggy PRs (contract stated elsewhere), 5 clean</td><td><b>12 / 12</b></td><td>&ndash;</td></tr>
+      <tr><td><span class="tag t-warn">Triage</span></td><td>20 tickets; the vague ones look ready</td><td><b>20 / 20</b></td><td><b>11 / 20</b> <span style="opacity:.7">(demo 17 / 21)</span></td></tr>
+    </table>
+    <div class="card rev"><h3>What building them found</h3><ul>
+      <li>Opus confirmed <b>5 real bugs</b> in the shop I wrote (e.g. a full refund of an unshipped order never releases its stock)</li>
+      <li>it showed my "same results" <code>allocate</code> refactor was a bug fix: the old code broke ties wrongly</li>
+      <li>my "clean" PRs, and the shop itself, failed its own ruff config; every state is now linted when built</li></ul></div>
+  </div>
+  <div class="note">The hard sets measure the student's distance to Opus (fix &minus;10, feature &minus;24 points). Measuring past Opus needs a real repository with real history.</div>
+</section>
 
 <section class="slide" data-title="Fix agent">
   <div class="kicker"><span class="tag t-fix">Agent 1</span> Fix agent · setup</div>
@@ -773,8 +793,8 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <h2>What's measured, what's built, what's next</h2>
   <div class="grid g3">
     <div class="card fix"><h3>Measured</h3><ul><li><b>fix</b>: student 85% → 91% (best-of-3), teacher 98%</li><li><b>feature</b>: student 95.8%, Opus 100%</li><li><b>bug-finding</b>: 2/2 planted, 0 false alarms</li><li><b>review</b>: 10/10 decisions, 0 false approvals</li><li><b>triage</b>: Opus 21/21; student 17/21</li><li>on a fresh repo: 6/6 bugs fixed, 6 PRs</li></ul></div>
-    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>RL for the coding, review and bug-finding agents; promote gate; PR-outcome signals</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory; review learning loop and earned autonomy</li><li>JS/TS repos; a benchmark and a backtest tab for every agent</li><li>641 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
-    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets for every agent</b>: most baselines sit near their ceiling</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>bug-finding: more planted cases, then RL with the student</li><li>feature agent on a real tracker and real merged features</li></ul></div>
+    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>RL for the coding, review and bug-finding agents; promote gate; PR-outcome signals</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory; review learning loop and earned autonomy</li><li>JS/TS repos; a benchmark and a backtest tab for every agent</li><li>668 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
+    <div class="card rev"><h3>Next</h3><ul><li><b>an eval past Opus</b>: Opus is at 100% on every hard set; next is a real repository with real history</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>bug-finding: more planted cases, then RL with the student</li><li>feature agent on a real tracker and real merged features</li></ul></div>
   </div>
   <div class="card dark" style="margin-top:18px"><p class="big" style="color:#fff;margin:0">The bet: execution feedback (hidden tests, reproductions, lint gates) makes every agent decision checkable, and a cheap student trained on exactly where it fails can close most of the gap to the teacher.</p></div>
 </section>

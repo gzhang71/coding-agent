@@ -29,7 +29,10 @@ def test_allocate_keeps_every_cent():
 
 
 def test_allocate_proportional():
-    assert allocate(Decimal("6.00"), [Decimal("10"), Decimal("20")]) == [Decimal("2.00"), Decimal("4.00")]
+    assert allocate(Decimal("6.00"), [Decimal("10"), Decimal("20")]) == [
+        Decimal("2.00"),
+        Decimal("4.00"),
+    ]
 
 
 def test_allocate_rejects_zero_weights():

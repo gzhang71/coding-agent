@@ -281,3 +281,71 @@ Runs: `opus-baseline` and `student-comparison` (`runs/triage/*/results.json`).
     failure can't pass for a pass-through.
 - **Decision:** triage stays on Opus. If it ever runs on the student, the step budget or the failure
   default has to change first.
+
+## 2026-11-29: hard eval sets for every agent (shopcart 0.4)
+
+The demo shop is 220 lines, and most of the sets built on it are at or near the ceiling. The
+hard sets share one bigger codebase, `data/hard/shop_src`: about 900 lines of source in 15
+modules with 61 tests. It covers:
+- a catalog with bulk tiers;
+- coupons with use limits;
+- a checkout that splits the discount across lines, then adds shipping zones and per-line tax;
+- orders with stock reservations, refunds, loyalty points and reports.
+
+The README states the order of the checkout steps as a contract.
+`scripts/make_hard_sets.py` builds `data/hard/shop_repo` with fixed dates, so every hash is
+reproducible. It also writes the sets; the specs are in `scripts/hard_specs/`. Every state passes
+the shop's own `ruff check` and `ruff format` (`--ruff`): the base, each feature commit, each bug
+branch and each review PR.
+
+| Agent | Hard set | Opus 5.5 | Student (30B) | On the demo set |
+|---|---|---|---|---|
+| Fix | 10 bugs reported as symptoms; root cause away from the symptom; visible suite green | **10 / 10**, 8.1 steps, $0.79 | **76.7%** mean pass@1 (3 samples), pass@3 100% | Opus 98%, student ~87% |
+| Feature | 6 multi-module tickets; the whole suite (62–93 tests) as PASS_TO_PASS | **6 / 6**, 11.0 steps, $1.26 | **72.2%** mean pass@1, pass@3 83%; 9 of 18 samples never submitted | Opus 100%, student 95.8% |
+| Bug-finding | 10 planted bugs in 10 modules, each caught by ≤ 3 tests | **10 / 10**, 0 false alarms | – | Opus 2 / 2 |
+| Review | 7 buggy PRs (the contract is stated elsewhere), 5 clean PRs | **12 / 12**: recall 7/7, clean approved 5/5, $1.70 | – | 10 / 10 |
+| Triage | 11 clear + 9 vague tickets that look ready | **20 / 20** | **11 / 20**; 17 never got a verdict, all 9 vague tickets built | Opus 21 / 21, student 17 / 21 |
+
+Runs: `hard fix: teacher` / `hard fix: student`, `hard feature: teacher` / `hard feature: student`,
+and `hard-opus-baseline` / `hard-student` (review, bug-finding, triage) in `runs/repofix.sqlite`.
+
+**The hard sets separate the student from Opus.**
+- **Fix:** from 87% to 77%.
+- **Feature:** from 96% to 72%.
+- **Triage:** from 17/21 to 11/20.
+- **Fix failures:** mostly partial. On `hard-008` it fixed one of the two sites; on `hard-009` it
+  broke an existing test.
+- **Feature failures:** mostly the step budget. Half the samples ran all 50 steps without
+  submitting.
+
+**Opus is still at the ceiling on every set.** It took more steps than on the demo sets (fix 5.5
+→ 8.1, feature 5.1 → 11.0), but missed nothing. These sets can measure student progress toward
+Opus. They can't measure gains beyond Opus. That needs a real repository of real size, or real
+merged history.
+
+**What building them found:**
+- **Opus found real bugs in the shop I wrote.** The bug-finding reviewer confirmed 18 reports that
+  were not the planted bug but did reproduce on the original code. They come down to five bugs,
+  and the shop keeps them as known bugs, because fixing them would change every hash:
+  - a full refund of a paid order that never shipped leaves its stock reserved forever (9 of the
+    18 reports);
+  - the per-unit refund rounds half-up, so early partial returns can over-refund and the last one
+    can go negative;
+  - the loyalty cap rounds half-up, so points can pay a cent over half;
+  - the discount rounds half-down for the customer;
+  - `Order.ship` moves the status before committing the stock.
+- **Opus caught a mislabelled review case.** I wrote a "clean, same results" refactor of
+  `allocate`. Opus showed the old code breaks ties wrongly, against its docstring:
+  `allocate(0.70, [1, 5, 1, 4, 4])`. So the PR is a fix, its description was wrong, and its test
+  didn't cover the change. The case now says what it fixes and carries the tie test.
+- **My first "clean" PRs failed the repo's own lint.** So did the shop itself. Opus held back two
+  of them for exactly that. Now every state is linted when it's built.
+- **A scoring artefact in bug-finding.** In the first round, the analyst named the planted
+  `and`/`or` guard exactly. The case still counted as missed: the reviewer's repro script called
+  the function before asserting, crashed on the correct code too, and was filed as pre-existing.
+  It didn't happen in this round, but recall can undercount this way.
+- **A Docker race.** Two review workers built the same environment image at once, and the second
+  `docker commit` failed with "already exists". `web/envsetup.py` now accepts that error when the
+  image is present.
+- **`bugfind-cases --max-caught N`** skips mutations caught by more than N tests. A bug that
+  breaks every `Cart.add` is found by any smoke run.

@@ -183,6 +183,7 @@ BUGS = [
         edits=[("shopcart/refunds.py",
                 "    if all(order.returned.get(sku, 0) == qty for sku, qty in order.units.items()):\n",
                 "    if any(order.returned.get(sku, 0) == order.units[sku] for sku in items):\n"),
+               ("tests/test_refunds.py", "from shopcart.orders import OrderStatus, place_order\n", "from shopcart.orders import place_order\n"),
                ("tests/test_refunds.py", "    assert refund(order, {\"mug\": 1}) == Decimal(\"9.10\")\n    assert order.status is OrderStatus.PAID\n    last = refund(order, {\"book\": 1})\n    assert last == Decimal(\"40.37\")\n    assert order.status is OrderStatus.REFUNDED\n    assert order.refunded == order.total == Decimal(\"58.58\")\n", "")],
         hidden_test='''\
             from datetime import date

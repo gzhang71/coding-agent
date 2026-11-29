@@ -255,3 +255,26 @@ def test_the_gate_catches_a_new_eslint_error_reported_with_absolute_paths(tmp_pa
     assert not res["passed"] and c["n_new"] == 1, c
     assert "src/x.js: Unexpected var, use let or const instead no-var (1 more than before; now at lines 1, 3)" in c["new"][0]
     assert "/tmp" not in c["new"][0] and "private" not in c["new"][0]              # absolute paths made relative
+
+
+def test_env_image_commit_race_is_not_an_error(tmp_path, monkeypatch):
+    """Two workers building the same cache key: the second commit says "already exists"."""
+    import subprocess as sp
+
+    from coding_agent.web import envsetup
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[:2])
+        if cmd[:2] == ["docker", "commit"]:
+            return sp.CompletedProcess(cmd, 1, "", 'Error response from daemon: AlreadyExists: image "x" already exists')
+        return sp.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(envsetup.subprocess, "run", fake_run)
+    (tmp_path / "pyproject.toml").write_text("")
+    monkeypatch.setattr(envsetup, "image_exists", lambda tag: True)
+    assert envsetup.build_env_image(tmp_path, "repo-fix-env:cache-x", base_image="b") == "repo-fix-env:cache-x"
+    monkeypatch.setattr(envsetup, "image_exists", lambda tag: False)
+    with pytest.raises(envsetup.SetupError):
+        envsetup.build_env_image(tmp_path, "repo-fix-env:cache-x", base_image="b")

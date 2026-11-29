@@ -54,8 +54,9 @@ def test_adjust_sets_on_hand():
              "the domestic threshold).",
      "edits": [e("shopcart/checkout.py", "def quote(cart: Cart, region: str, coupon: Coupon | None = None, points: int = 0) -> Quote:\n",
                  "MEMBER_EU_FREE_SHIPPING = Decimal(\"100.00\")\n\n\n"
-                 "def quote(cart: Cart, region: str, coupon: Coupon | None = None, points: int = 0,\n"
-                 "          member: bool = False) -> Quote:\n"),
+                 "def quote(\n"
+                 "    cart: Cart, region: str, coupon: Coupon | None = None, points: int = 0, member: bool = False\n"
+                 ") -> Quote:\n"),
                e("shopcart/checkout.py", "        points: Loyalty points the customer wants to redeem (only as many as needed are used).\n",
                  "        points: Loyalty points the customer wants to redeem (only as many as needed are used).\n"
                  "        member: Members ship free within the EU from MEMBER_EU_FREE_SHIPPING.\n"),
@@ -100,7 +101,7 @@ def test_cannot_return_more_than_bought(catalog):
      "body": "Monday-to-Sunday totals for the weekly email, built from the daily summaries.",
      "edits": [e("shopcart/reports.py", "from datetime import date\n", "from datetime import date, timedelta\n"),
                e("shopcart/reports.py", REPORTS_UNITS, '''def weekly_summary(orders: list[Order], monday: date) -> dict:
-    """Totals for the week starting on `monday` (Monday to Sunday), summed from the daily summaries."""
+    """Totals for the week starting on `monday` (Monday to Sunday), from the daily summaries."""
     week = {"orders": 0, "units": 0, "gross": ZERO, "refunded": ZERO, "net": ZERO}
     for i in range(6):
         day = daily_summary(orders, monday + timedelta(days=i))
@@ -214,9 +215,10 @@ def test_out_of_stock_reserves_nothing(catalog):
                "what": "a fully returned line gives qty 0 and Cart.add raises ValueError, so reordering any order with a fully returned line crashes; skip lines with nothing kept"}]},
 
     # ---- clean (the kind that draws false alarms) --------------------------------------------
-    {"id": "pricing-allocate-exact", "kind": "clean", "title": "pricing: exact remainders in allocate",
-     "body": "Use divmod for the shares so the remainders are exact integers-over-total instead of Decimal "
-             "fractions; same results.",
+    {"id": "pricing-allocate-exact", "kind": "clean", "title": "pricing: break allocate ties by position, as documented",
+     "body": "allocate compared remainders as Decimal fractions rounded at 28 digits, so equal remainders could "
+             "compare unequal and the spare cents went to the wrong shares (the docstring says earlier shares win "
+             "ties). Use divmod so the remainders are exact. Results change only for tied remainders.",
      "edits": [e("shopcart/pricing.py",
                  "    exact = [Decimal(cents) * w / total for w in weights]\n"
                  "    shares = [int(x) for x in exact]\n"
@@ -229,10 +231,9 @@ def test_out_of_stock_reserves_nothing(catalog):
                  "        rests.append(rest)\n"
                  "    left = cents - sum(shares)\n"
                  "    order = sorted(range(len(weights)), key=lambda i: (-rests[i], i))\n"),
-               e("tests/test_pricing.py", "def test_allocate_rejects_zero_weights():\n", '''def test_allocate_uneven_weights():
-    shares = allocate(Decimal("1.00"), [Decimal("19.99"), Decimal("5.01"), Decimal("0.99")])
-    assert shares == [Decimal("0.77"), Decimal("0.19"), Decimal("0.04")]
-    assert sum(shares) == Decimal("1.00")
+               e("tests/test_pricing.py", "def test_allocate_rejects_zero_weights():\n", '''def test_allocate_ties_go_to_earlier_shares():
+    shares = allocate(Decimal("0.70"), [Decimal(w) for w in (1, 5, 1, 4, 4)])
+    assert shares == [Decimal(c) for c in ("0.05", "0.23", "0.05", "0.19", "0.18")]
 
 
 def test_allocate_rejects_zero_weights():
@@ -266,8 +267,11 @@ def test_empty_cart(catalog):
                  "                raise OutOfStockError(f\"only {self.available(sku)} x {sku} available\")\n",
                  "        if any(qty <= 0 for qty in wanted.values()):\n"
                  "            raise ValueError(\"qty must be positive\")\n"
-                 "        short = [f\"{sku} ({self.available(sku)} available)\" for sku, qty in wanted.items()\n"
-                 "                 if qty > self.available(sku)]\n"
+                 "        short = [\n"
+                 "            f\"{sku} ({self.available(sku)} available)\"\n"
+                 "            for sku, qty in wanted.items()\n"
+                 "            if qty > self.available(sku)\n"
+                 "        ]\n"
                  "        if short:\n"
                  "            raise OutOfStockError(\"short: \" + \", \".join(short))\n"),
                e("tests/test_inventory.py", "def test_commit_ships_reserved_units():\n", '''def test_shortage_lists_every_sku():
@@ -284,7 +288,9 @@ def test_commit_ships_reserved_units():
      "body": "Support greps the logs by amount; include the total in the status-change line.",
      "edits": [e("shopcart/orders.py",
                  "        logger.info(\"order %s: %s -> %s\", self.order_id, self.status.value, new.value)\n",
-                 "        logger.info(\"order %s (%s): %s -> %s\", self.order_id, self.total, self.status.value, new.value)\n")]},
+                 "        logger.info(\n"
+                 "            \"order %s (%s): %s -> %s\", self.order_id, self.total, self.status.value, new.value\n"
+                 "        )\n")]},
 
     {"id": "tax-regions-doc", "kind": "clean", "title": "tax: document rates and export the region list",
      "body": "The admin UI needs the list of regions we have rates for.",

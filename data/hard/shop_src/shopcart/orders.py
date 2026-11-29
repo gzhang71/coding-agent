@@ -14,11 +14,11 @@ logger = logging.getLogger(__name__)
 
 
 class OrderStatus(enum.Enum):
-    PENDING = "pending"        # placed, stock reserved, not paid
+    PENDING = "pending"  # placed, stock reserved, not paid
     PAID = "paid"
     SHIPPED = "shipped"
-    CANCELLED = "cancelled"    # before shipping; reservations released
-    REFUNDED = "refunded"      # every unit refunded
+    CANCELLED = "cancelled"  # before shipping; reservations released
+    REFUNDED = "refunded"  # every unit refunded
 
 
 class InvalidTransition(Exception):
@@ -72,7 +72,7 @@ class Order:
         inventory.commit(self.units)
 
     def cancel(self, inventory: Inventory) -> None:
-        """Cancel an order that hasn't shipped, releasing its stock. A paid order is refunded in full.
+        """Cancel an order that hasn't shipped and release its stock; a paid order is refunded.
 
         Raises:
             InvalidTransition: If the order has shipped, or is already cancelled or refunded.

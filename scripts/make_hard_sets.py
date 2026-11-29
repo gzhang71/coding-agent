@@ -25,6 +25,13 @@ Written here:
     data/triage/hard_shop.jsonl      triage agent: 11 clear + 9 vague tickets (triage.py)
 
 The feature and bug-finding sets are mined from the repo by the commands above.
+
+Known bugs in the 0.4 base (found by the Opus bug-finding baseline, kept so the hashes stay put;
+a bug-finding run that reports them gets "pre-existing", not a false alarm): a full refund of a
+paid, unshipped order never releases its reservation; per-unit refunds round half-up (early
+returns can over-refund, the last can go negative); the loyalty cap rounds half-up; the discount
+rounds half-down; Order.ship moves the status before committing stock; allocate breaks tied
+remainders by inexact Decimal comparison (review case pricing-allocate-exact fixes it).
 """
 from __future__ import annotations
 
@@ -55,6 +62,21 @@ ENV = {"GIT_AUTHOR_NAME": "Demo Dev", "GIT_AUTHOR_EMAIL": "dev@example.invalid",
        "GIT_COMMITTER_NAME": "Demo Dev", "GIT_COMMITTER_EMAIL": "dev@example.invalid"}
 
 
+RUFF: str | None = None    # --ruff: every derived state must pass the shop's own lint and format
+LINT_FAILURES: list[str] = []
+
+
+def lint(root: Path, what: str) -> None:
+    """`ruff check` and `ruff format --check` with the shop's config: a reviewer flags new
+    violations, so a PR meant as clean (or a buggy one meant to fail only on its bug) must pass."""
+    if not RUFF:
+        return
+    for cmd in ([RUFF, "check", "--quiet", "."], [RUFF, "format", "--diff", "--quiet", "."]):
+        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        if r.returncode != 0:
+            LINT_FAILURES.append(f"{what}: {' '.join(cmd[1:3])} fails:\n{(r.stdout + r.stderr)[-2000:]}")
+
+
 def git(*args: str, cwd: Path = REPO, date: str | None = None) -> str:
     env = {**os.environ, **ENV}
     if date:
@@ -78,6 +100,7 @@ def build_repo() -> tuple[str, list[dict], dict[str, str]]:
     git("add", "-A")
     git("commit", "--quiet", "-m", "shopcart 0.4.0", date="2026-11-01T10:00:00+00:00")
     git("tag", BASE_TAG)
+    lint(REPO, "base")
     base = git("rev-parse", "HEAD").strip()
 
     feats = []
@@ -91,6 +114,7 @@ def build_repo() -> tuple[str, list[dict], dict[str, str]]:
             p.write_text(p.read_text().rstrip("\n") + "\n" + add)
         for path, text in f["tests"].items():
             (REPO / path).write_text(text)
+        lint(REPO, f"feature {n}")
         git("add", "-A")
         git("commit", "--quiet", "-m", f["msg"], date=f"2026-11-{10 + n:02d}T10:00:00+00:00")
         feats.append({"msg": f["msg"], "parent": parent, "sha": git("rev-parse", "HEAD").strip()})
@@ -100,6 +124,7 @@ def build_repo() -> tuple[str, list[dict], dict[str, str]]:
         git("checkout", "--quiet", "-B", f"bug/{b['id']}", base)
         for path, old, new in b["edits"]:
             replace_once(REPO, path, old, new)
+        lint(REPO, b["id"])
         git("commit", "--quiet", "-am", "shopcart 0.4.0", date="2026-11-01T10:00:00+00:00")
         shas[b["id"]] = git("rev-parse", "HEAD").strip()
     git("checkout", "--quiet", "main")
@@ -191,6 +216,7 @@ def build_review(base: str) -> list[dict]:
             git("checkout", "--quiet", base, cwd=wt)
             for ed in case["edits"]:
                 replace_once(wt, ed["path"], ed["old"], ed["new"])
+            lint(wt, f"review {case['id']}")
             for b in case.get("bugs", []):
                 hits = [ln for ln in (wt / b["path"]).read_text().splitlines() if b["match"] in ln]
                 if len(hits) != 1:
@@ -208,10 +234,20 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", default="local", help="sandbox for computing FAIL_TO_PASS (validate later with docker)")
     ap.add_argument("--only", choices=["repo", "fix", "review", "triage"], action="append")
+    ap.add_argument("--ruff", default=shutil.which("ruff"),
+                    help="ruff binary (0.6.9, as the review profile pins) to lint every state; skipped if none")
     a = ap.parse_args()
+    global RUFF
+    RUFF = a.ruff
+    if not RUFF:
+        print("no ruff found: skipping the lint check (pass --ruff)", file=sys.stderr)
     only = set(a.only or ["repo", "fix", "review", "triage"])
 
     base, feats, shas = build_repo()
+    if "review" in only:
+        rows = build_review(base)
+    if LINT_FAILURES:
+        raise SystemExit("\n".join(LINT_FAILURES) + f"\n{len(LINT_FAILURES)} state(s) fail the lint check")
     print(f"built {REPO_REL}: base {base[:8]} ({BASE_TAG}), {len(feats)} feature commit(s), {len(shas)} bug branch(es)")
     print(git("log", "--oneline", "main"))
 
@@ -220,7 +256,6 @@ def main() -> None:
         save_demos(build_fix(shas, a.backend), out)
         print(f"wrote {out.relative_to(ROOT)}")
     if "review" in only:
-        rows = build_review(base)
         out = ROOT / "data/review_bench/hard_shop.jsonl"
         out.write_text("".join(json.dumps(c) + "\n" for c in rows))
         print(f"wrote {out.relative_to(ROOT)}: {sum(c['kind'] == 'buggy' for c in rows)} buggy, "
