@@ -207,3 +207,34 @@ cache of the 3-sample run (1,196 live calls).
   as in the single-sample failures.
 - **Where to go next:** a better selector (a trained verifier, `verifier-train`, or teacher-written
   edge-case checks) is worth up to 7 more points; agreement should not outweigh missing coverage.
+
+## 2026-11-28: feature agent baseline (demo shop, hand-written features)
+
+The demo repo's history has no features (an import and one bug fix), so
+`scripts/make_demo_features.py` adds 8 hand-written feature tickets as merged history on top of
+shopcart 0.3.0. Each ticket has a source change and a new test file, and stays clear of the repo's
+known bugs. `repo-fix feature-instances` mines them into `data/features/demo_shop.jsonl`, with
+interface hints. Each feature has 2–6 tests that fail before it and pass after (`FAIL_TO_PASS`) and
+must keep 9–35 existing tests passing (`PASS_TO_PASS`, the whole suite minus the 2 known failures).
+
+| | Student (3 samples, temperature 0.7) | Teacher (Opus 5.5, 1 sample) |
+|---|---|---|
+| **Implemented** | **95.8%** mean pass@1 (23/24); pass@3 100% | **100%** (8/8) |
+| Mean steps | 28.3 | 5.1 |
+| Cost | Fireworks bill | $0.15 |
+
+Runs: `20261128-213543-5f7cd1` (student, the baseline) and `20261128-213815-eafd47` (teacher).
+
+- **The one miss is a spec miss, not a coding slip:** on median order value, one sample returned
+  `Decimal("0.00")` for an empty list. It copied the neighbouring `average_order_value` docstring,
+  though the ticket says an empty list is a bad argument (`ValueError`). Of all the instructions in
+  the ticket, the one the agent dropped was the one the surrounding code contradicted.
+- **No regressions:** no sample broke an existing test.
+- **The set is near its ceiling.** The tickets are precise, the interface hints name the functions,
+  and the repo is tiny. Like the fix agent's seed set, it can catch a regression but can't separate
+  good from very good. Next: vaguer tickets, features that span files, and real merged features from
+  a larger repo.
+- **Fixed on the way:** feature instances used to grade only the change's own tests
+  (`PASS_TO_PASS` was empty), so breaking the rest of the suite went unnoticed. `PASS_TO_PASS` now
+  covers the whole suite. The "before" run is split in two because pytest aborts the whole session
+  when the new tests can't import.

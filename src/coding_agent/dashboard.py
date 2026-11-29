@@ -187,9 +187,21 @@ def agent_report(agent: str, runs: list[dict], results: dict[str, list[dict]]) -
     if current and current["n"] <= 60:            # small benchmarks: show every case of the current run
         skip = {"run_id", "instance_id", "sample", "resolved", "error", "difficulty", "steps", "submitted",
                 "patch_lines", "f2p_passed", "f2p_total", "p2p_broken", "seconds"}
+        per: dict[str, list[dict]] = defaultdict(list)
         for r in results[current["run_id"]]:
-            cases.append({"id": r["instance_id"], "group": r.get("difficulty"), "ok": r.get("resolved"), "error": r.get("error"),
-                          "detail": {k: v for k, v in r.items() if k not in skip and v is not None}})
+            per[r["instance_id"]].append(r)
+        for iid, rs in per.items():                  # one row per case; samples counted
+            graded = [r for r in rs if not r.get("error") and r.get("resolved") is not None]
+            first = rs[0]
+            detail = {k: v for k, v in first.items() if k not in skip and v is not None and k != "grade_error"}
+            if first.get("f2p_total"):
+                detail["target tests"] = " · ".join(f"{r.get('f2p_passed')}/{r.get('f2p_total')}" for r in rs)
+            if any(r.get("p2p_broken") for r in rs):
+                detail["broke passing tests"] = " · ".join(str(r.get("p2p_broken") or 0) for r in rs)
+            group = first.get("difficulty")
+            cases.append({"id": iid, "group": None if group in (None, "unknown") else group,
+                          "ok": (sum(bool(r["resolved"]) for r in graded) / len(graded)) if graded else None,
+                          "samples": len(rs), "error": any(r.get("error") for r in rs) and not graded, "detail": detail})
     return {"agent": agent, **info, "runs": hist, "baseline": baseline["run_id"] if baseline else None,
             "current": current["run_id"] if current else None, "tagged": bool(chain), "steps": steps,
             "modules": list(modules.values()), "rejected": [x["run_id"] for x in rejected],
@@ -861,11 +873,15 @@ function render(a) {
   if (measured.length < 2) {
     const c = card("Cases in the current run", "Only a baseline so far, so there's no history to chart: here is how each case went. " +
       "The next run tagged with --parent " + a.current + " is compared against it.");
-    const t = el("table"); const hr = el("tr"); for (const h of ["Case", "Group", "Result", "Detail"]) hr.appendChild(el("th", {}, h)); t.appendChild(hr);
+    const hasGroup = a.cases.some(x => x.group), hasDetail = a.cases.some(x => Object.keys(x.detail).length);
+    const t = el("table"); const hr = el("tr");
+    for (const h of ["Case", ...(hasGroup ? ["Group"] : []), "Result", ...(hasDetail ? ["Detail"] : [])]) hr.appendChild(el("th", {}, h)); t.appendChild(hr);
     for (const x of a.cases) { const tr = el("tr");
-      tr.appendChild(el("td", {}, x.id)); tr.appendChild(el("td", {}, x.group || "–"));
-      tr.appendChild(el("td", {}, x.error ? "⚠ error" : x.ok ? "✓ right" : x.ok === false ? "✗ wrong" : "–"));
-      tr.appendChild(el("td", {class: "wrap"}, Object.entries(x.detail).map(([k, v]) => k + " " + v).join(" · ")));
+      tr.appendChild(el("td", {}, x.id)); if (hasGroup) tr.appendChild(el("td", {}, x.group || "–"));
+      const res = x.error ? "⚠ error" : x.ok == null ? "–" : x.samples > 1 ? (x.ok === 1 ? "✓ " : x.ok === 0 ? "✗ " : "◐ ") + Math.round(x.ok * x.samples) + " / " + x.samples + " samples"
+        : x.ok ? "✓ right" : "✗ wrong";
+      tr.appendChild(el("td", {}, res));
+      if (hasDetail) tr.appendChild(el("td", {class: "wrap"}, Object.entries(x.detail).map(([k, v]) => k + " " + v).join(" · ")));
       t.appendChild(tr); }
     const sc = el("div", {class: "scroll"}); sc.appendChild(t); c.appendChild(sc); panel.appendChild(c);
     const c4 = card("Experiment history", "Every run of this agent, newest first.");

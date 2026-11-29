@@ -17,3 +17,6 @@ runs/
 .env.*
 !.env.example
 .cache/
+
+# built by scripts/make_demo_features.py (a git repo of its own)
+data/features/demo_shop_repo/

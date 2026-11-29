@@ -13,7 +13,8 @@ bug instances (schema.Demo), so the grader, evaluation and RL treat both alike:
     test_patch          the change's test files: the hidden tests, applied only when grading
     FAIL_TO_PASS        tests in those files that fail on the base (with the tests applied) and pass
                         after the change: what the feature must make true
-    PASS_TO_PASS        tests in those files that pass both before and after
+    PASS_TO_PASS        every test in the suite that passes both before and after: a feature that
+                        breaks existing behaviour fails, as a bug fix would
     metadata            {"kind": "feature", "ticket", "source_commit", "context"}
 
 Changes whose tests don't fail before (FAIL_TO_PASS empty) aren't features the tests can grade and
@@ -131,7 +132,7 @@ def _test_files(tests_patch: str) -> list[str]:
     return [f for f in files if is_test_path(f) and re.search(r"\.(py|[cm]?[jt]sx?)$", f)]
 
 
-def _run(repo: str, base: str, patches: list[str], test_cmd: str, files: list[str], backend: str) -> dict[str, bool]:
+def _run(repo: str, base: str, patches: list[str], test_cmd: str, files: list[str] | None, backend: str) -> dict[str, bool]:
     from ..testrunner import run as run_tests
 
     with RepoEnv(repo, base, backend=backend) as env:
@@ -145,9 +146,14 @@ def label(repo: str, c: dict, test_cmd: str, backend: str = "auto") -> tuple[lis
     files = _test_files(c["tests"])
     if not files:
         return [], []
-    before = _run(repo, c["parent"], [c["tests"]], test_cmd, files, backend)
-    after = _run(repo, c["parent"], [c["src"], c["tests"]], test_cmd, files, backend)
-    f2p = sorted(t for t, ok in after.items() if ok and not before.get(t, False))
+    # the change's own tests decide FAIL_TO_PASS; every other test that passed before has to keep
+    # passing. "Before" is two runs: the new tests usually can't even import without the change, and
+    # pytest stops the whole session on a collection error, so the existing suite runs on its own.
+    before = {**_run(repo, c["parent"], [], test_cmd, None, backend),
+              **_run(repo, c["parent"], [c["tests"]], test_cmd, files, backend)}
+    after = _run(repo, c["parent"], [c["src"], c["tests"]], test_cmd, None, backend)
+    own = set(files)
+    f2p = sorted(t for t, ok in after.items() if ok and not before.get(t, False) and t.split("::")[0] in own)
     p2p = sorted(t for t, ok in after.items() if ok and before.get(t, False))
     return f2p, p2p
 

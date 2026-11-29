@@ -58,7 +58,8 @@ def test_feature_instances_from_history(history):
     demos = FD.build(name, str(root), backend="local", context="Notes: carts use calc.ops.")
     assert [d.instance_id.split("-feat-")[0] for d in demos] == ["shop"]           # docs + tidy skipped
     [d] = demos
-    assert d.FAIL_TO_PASS == ["tests/test_mul.py::test_mul"] and d.PASS_TO_PASS == []
+    assert d.FAIL_TO_PASS == ["tests/test_mul.py::test_mul"]
+    assert d.PASS_TO_PASS == ["tests/test_ops.py::test_add"]        # the rest of the suite must keep passing
     assert "def mul" in d.patch and "test_mul" not in d.patch and "def test_mul" in d.test_patch
     assert d.problem_statement == ("ENG-9: add mul()\n\nWe need multiplication for the cart."
                                    "\n\nThe tests for this will use:\n- calc/ops.py: def mul(a, b)")
