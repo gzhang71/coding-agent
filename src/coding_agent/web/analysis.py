@@ -15,7 +15,7 @@ High-confidence findings are fixed and get a PR automatically; the rest wait for
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 from ..agent import AgentOptions, run_agent
@@ -87,14 +87,21 @@ def _read_json(env: RepoEnv, path: str) -> Any:
         return None
 
 
+def _trace(trace: list | None, system: str, task: str, res) -> None:
+    if trace is not None:
+        trace.append({"system": system, "task": task, "steps": [asdict(st) for st in res.trajectory]})
+
+
 def _text(v: Any, cap: int) -> str:
     return str(v or "").strip()[:cap]
 
 
 def find_bugs(policy, env: RepoEnv, *, test_cmd: str, known_failing: list[str], max_findings: int,
-              max_steps: int, on_step: OnStep | None = None, context: str = "") -> list[dict]:
+              max_steps: int, on_step: OnStep | None = None, context: str = "",
+              trace: list | None = None) -> list[dict]:
     """Run the analyst. Returns at most `max_findings` well-formed findings ([] if it wrote none).
-    `context` is the repo's memory (repos.memory_text): its map, conventions and earlier notes."""
+    `context` is the repo's memory (repos.memory_text): its map, conventions and earlier notes.
+    `trace`, when given, gets the episode appended (system, task, steps): RL uses it."""
     task = (f"Audit this repository for bugs. Report at most {max_findings}, most important first.\n\n"
             f"Run the test suite with: `{test_cmd}`")
     if known_failing:
@@ -102,8 +109,9 @@ def find_bugs(policy, env: RepoEnv, *, test_cmd: str, known_failing: list[str], 
                  + "\n".join(f"  - {t}" for t in known_failing[:50]))
     if context:
         task += "\n\n" + context
-    run_agent(policy, env, task, None, max_steps, on_step=on_step,
-              options=_Prompt(prompt=ANALYST_PROMPT, step_notice=5))
+    res = run_agent(policy, env, task, None, max_steps, on_step=on_step,
+                    options=_Prompt(prompt=ANALYST_PROMPT, step_notice=5))
+    _trace(trace, ANALYST_PROMPT, task, res)
     raw = _read_json(env, FINDINGS_FILE)
     if isinstance(raw, dict):
         raw = raw.get("findings") or raw.get("bugs") or []
@@ -117,13 +125,14 @@ def find_bugs(policy, env: RepoEnv, *, test_cmd: str, known_failing: list[str], 
 
 
 def review_bug(policy, env: RepoEnv, finding: dict, *, test_cmd: str, max_steps: int,
-               on_step: OnStep | None = None) -> dict:
+               on_step: OnStep | None = None, trace: list | None = None) -> dict:
     """Run the reviewer on one finding. A missing or malformed verdict counts as low confidence."""
     task = (f"Bug report to review:\n\nTitle: {finding['title']}\nLocation: {finding.get('location') or '?'}\n\n"
             f"{finding['description']}\n\nReporter's evidence:\n{finding.get('evidence') or '(none)'}\n\n"
             f"Run the test suite with: `{test_cmd}`")
-    run_agent(policy, env, task, None, max_steps, on_step=on_step,
-              options=_Prompt(prompt=REVIEWER_PROMPT, step_notice=5))
+    res = run_agent(policy, env, task, None, max_steps, on_step=on_step,
+                    options=_Prompt(prompt=REVIEWER_PROMPT, step_notice=5))
+    _trace(trace, REVIEWER_PROMPT, task, res)
     raw = _read_json(env, REVIEW_FILE)
     if not isinstance(raw, dict):
         return {"real": None, "reproduced": False, "confidence": "low",

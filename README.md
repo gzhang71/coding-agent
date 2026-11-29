@@ -428,6 +428,27 @@ The stages, in order:
     −1, as is one merged and then reverted on its base branch within 14 days (a `This reverts
     commit` message or GitHub's `Revert "<title>"`). The rewards are centred and weighted 0.3, as
     an off-policy second `--data` file for train-rl.
+17. **`bugfind-cases`, then `rl-bugfind-rollouts`**: the bug-finding agents (the analyst, which
+    writes bug reports, and the skeptic, which tries to reproduce each one) on planted bugs.
+    - **Cases:** `bugfind-cases REPO --out B.jsonl` plants one bug in the repo's source, using the
+      same mutations as `review-cases`. A bug is kept only if a test catches it, and that test is
+      deleted from the agent's copy, so the suite passes as it would for a bug nobody tested. The
+      planted state is the sandbox's only commit, so `git diff` and the history show nothing.
+    - **Analyst reward:** +1 for a report on the planted bug (its file, plus a line within 3 or its
+      function), once; −0.3 per other report the skeptic couldn't reproduce; 0 for another report
+      it did reproduce, which may be a real bug nobody planted.
+    - **Skeptic reward:** rating the planted bug high is +1 and missing it −0.5. Rating another
+      report high is −1, since it would open a PR, unless its reproduction shows the bug already
+      existed (0). Rejecting another report is +0.25.
+    - **Reproduction check:** the skeptic's `scratch_repro.py` is run on the planted code and on
+      the original. If it fails on the first and passes on the second, the skeptic reproduced the
+      planted bug, so a vague report it confirms counts as found. A report naming other files
+      doesn't, and that "reproduction" isn't evidence for it.
+    - **Rollouts:** `--group-size` analyst runs per case, then `--skeptic-group` reviews for up to
+      `--skeptic-reports` of the reports, as GRPO groups (records tagged `agent: analyst` or
+      `skeptic`).
+    - **Benchmark:** `--eval` runs each case once and reports recall, reports and unreproduced
+      reports per run, and the skeptic's hit rate, false alarms and auto-fix precision.
 
 **Promoting a new adapter** (`repo-fix promote`, no model calls). A deployed adapter becomes the
 default only if it passes held-out checks; before this, switching was a hand edit of
@@ -491,7 +512,7 @@ One command per proposal in `docs/DEMO_DATA_PROPOSALS.md`:
 |---|---|
 | Clean and split | `audit` (validation, flakiness, dedup incl. semantic, leakage, secrets/PII), `split`, `eval-set` |
 | Training data | `distill`, `mix`, `sft-mix`, `aux-tasks`, `prefs`, `augment`, `onpolicy-distill`, `difficulty-weights` |
-| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote`, `rl-outcomes` |
+| Verification and RL | `verifier-train`, `best-of-n`, `rl-rollouts`, `feature-instances`, `rl-review-rollouts`, `review-cases`, `promote`, `rl-outcomes`, `bugfind-cases`, `rl-bugfind-rollouts` |
 | Retrieval | `retrieval-index`, `retrieve` (hybrid TF-IDF + embeddings) |
 | Training | `distill-signal`, `token-distill`, `export-chat-ft`, `fireworks-deploy`, `student-train` |
 

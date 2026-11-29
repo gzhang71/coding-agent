@@ -241,7 +241,7 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
     <div class="card rev"><h3>Plugs onto any repo</h3><ul><li>Paste a repo or PR URL; a sandbox image is built once</li><li>Learns each repo's <b>conventions</b> (lint, format, rules)</li><li>Reviews in <b>your voice</b>; auto-post is earned, not assumed</li></ul></div>
     <div class="card train"><h3>Measurable and cheap to iterate</h3><ul><li>Every call through an <b>LLM cache</b>: reruns are free and paired</li><li>Run database + dashboard for every eval</li><li>Distillation, SFT/DPO on LoRA, RL, all one command each</li></ul></div>
   </div>
-  <div class="note">Seed set and review benchmark are close to their ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 615 tests.</div>
+  <div class="note">Seed set and review benchmark are close to their ceiling; harder sets come next. Training stages are implemented and tested offline, not yet run on a GPU. Python and JS/TS repos. 631 tests.</div>
 </section>
 
 <section class="slide" data-title="APIs">
@@ -422,7 +422,7 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
     <tr><td><span class="tag t-fix">Fix</span></td><td>a patch</td><td rowspan="2" class="span">one <b>coding</b> adapter</td><td>hidden tests, shaped · <b>+repro</b> bonus</td><td>GRPO + PR outcomes</td><td>seed set dev split · bug forgetting gate</td></tr>
     <tr><td><span class="tag t-fix">Feature</span></td><td>a patch + its tests</td><td>same core · <b>+tests</b> bonus · fairness guards</td><td>same batch</td><td>held-out feature instances · <b>own</b> gate</td></tr>
     <tr><td><span class="tag t-rev">Review</span></td><td>comments + a verdict</td><td>its own <b>review</b> adapter</td><td>catch · false-approve −2 · noise · real outcomes</td><td>GRPO on seeded PRs</td><td>held-out seeded PRs · 0 false approvals</td></tr>
-    <tr><td><span class="tag t-warn">Bug-finding</span></td><td>bug reports + verdicts</td><td>prompted, not trained</td><td><i>proposed</i>: planted-bug recall, unreproducible reports cost</td><td>not yet</td><td>planted hidden bugs (demo repo)</td></tr>
+    <tr><td><span class="tag t-warn">Bug-finding</span></td><td>bug reports + verdicts</td><td>analyst + skeptic (prompted; RL ready)</td><td>planted bug found +1 · unreproduced report −0.3 · false alarm −1</td><td>GRPO on planted bugs</td><td>planted-bug benchmark: recall, false alarms, precision</td></tr>
     <tr><td><span class="tag t-warn">Triage</span></td><td>questions on a ticket</td><td>prompted, not trained</td><td>none: it only holds a run back</td><td>no</td><td>not yet</td></tr>
   </table>
   <div class="grid g3" style="margin-top:16px">
@@ -509,20 +509,22 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
 
 <section class="slide rre" data-title="Bug-finding: reward, RL, evaluation">
   <div class="kicker"><span class="tag t-fix">Agent 2</span> Bug-finding agents · reward, RL, evaluation</div>
-  <h2>Not trained yet: a gate instead of a reward, and a reward ready to add</h2>
+  <h2>Trained on planted bugs: finding one pays, guessing and false alarms cost</h2>
   <div class="grid g3">
-    <div class="card"><h3>Reward: a gate today</h3><ul>
-      <li>the analyst and the skeptic run as prompted (teacher or student as is)</li>
-      <li>nothing is scored; instead a report must be <b>reproduced</b> by the skeptic before it's fixed automatically</li>
-      <li>the fix itself is then held to the fix agent's bar: nothing that passed may break</li></ul></div>
-    <div class="card fix"><h3>Reward: proposed</h3><ul>
-      <li><b>analyst</b>: +1 per report that matches a planted bug, −0.3 per report the skeptic can't reproduce, so guessing doesn't pay</li>
-      <li><b>skeptic</b>: agreement with the ground truth; calling a fake bug "real" costs more (it opens a PR) than missing one</li>
-      <li>planted bugs come free: <code>review-cases</code> already makes mutations that a hidden test catches</li></ul></div>
+    <div class="card fix"><h3>Reward</h3>
+      <table>
+        <tr><td>analyst</td><td>report on the planted bug <b>+1</b> (once) · other report the skeptic can't reproduce <b>−0.3</b> · other reproduced report 0</td></tr>
+        <tr><td>skeptic</td><td>planted bug rated high <b>+1</b> · missed <b>−0.5</b> · another report rated high <b>−1</b> (it opens a PR) · rejected +0.25</td></tr></table>
+      <p style="margin-top:8px">The skeptic's repro script runs on the planted <i>and</i> the original code: failing only on the planted one proves the planted bug; failing on both shows a pre-existing bug (no penalty).</p></div>
+    <div class="card train"><h3>Cases, then RL</h3><ul>
+      <li><code>bugfind-cases</code>: one <code>review-cases</code> mutation in the repo's source, kept only if a test catches it</li>
+      <li>that test is <b>deleted</b> from the agent's copy, and the planted state is the only commit: no diff, no history to read</li>
+      <li><code>rl-bugfind-rollouts</code>: 4 analyst runs per case; up to 2 reports reviewed 4 times each: GRPO groups for both agents</li>
+      <li>records tagged <code>analyst</code> / <code>skeptic</code> for <code>train_lora.py</code></li></ul></div>
     <div class="card"><h3>Evaluation</h3><ul>
-      <li><b>demo repo</b>: 4 hidden bugs where no test looks (shared mutable default, page offset, empty-list crash, coupon expiry): <b>all 4 found</b>, fixed and opened as PRs</li>
-      <li>next: recall on planted bugs at scale, precision of auto-fixed reports, cost per real bug</li>
-      <li>RL would reuse the GRPO setup, one group per repo snapshot</li></ul></div>
+      <li><b>demo repo</b>: 4 hidden bugs where no test looks: <b>all 4 found</b>, fixed and opened as PRs</li>
+      <li><code>--eval</code> benchmark: <b>recall</b> on planted bugs, reports and unreproduced reports per run, skeptic <b>hit rate</b>, <b>false alarms</b>, <b>auto-fix precision</b></li>
+      <li>tested with scripted agents and in Docker; not yet run with a real model</li></ul></div>
   </div>
   <div class="note">Separate reward from the fix agent on purpose: its output is a claim about the code, judged by whether it's real, not a patch judged by tests.</div>
 </section>
@@ -697,8 +699,8 @@ body.static *, body.static *::before, body.static *::after { animation: none !im
   <h2>What's measured, what's built, what's next</h2>
   <div class="grid g3">
     <div class="card fix"><h3>Measured</h3><ul><li>teacher 98%, student 85–88% (≈87% pass@1), best-of-3 91%</li><li>scaffold changes as paired runs (repro gate: partial fixes 10 → 3)</li><li>fix agent on a fresh repo: 6/6 bugs, 6 PRs</li><li>review agent: 5/5 recall, 0 false approvals, $0.09 per PR</li></ul></div>
-    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>review learning loop, earned autonomy, watcher</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory ranked by relevance, confirmed by merged PRs</li><li>RL for features and reviews; promote gate; PR-outcome signals</li><li>JS/TS repos: jest / vitest, eslint / prettier / tsc checks, seeded JS review PRs</li><li>615 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
-    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets</b>: vague issues, multi-file bugs, contracts not in docstrings</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>train the bug-finding agents on planted bugs</li><li>a real JS repo end to end with a real model; yarn / pnpm lockfiles</li><li>feature agent on a real tracker; a feature benchmark from merged, ticket-linked PRs</li></ul></div>
+    <div class="card train"><h3>Built, tested offline</h3><ul><li>full training round: distill, on-policy, SFT/DPO, RL, forgetting gate</li><li>review learning loop, earned autonomy, watcher</li><li>feature agent from tickets: triage, review-driven revision, webhooks</li><li>repo memory ranked by relevance, confirmed by merged PRs</li><li>RL for features and reviews; promote gate; PR-outcome signals</li><li>JS/TS repos: jest / vitest, eslint / prettier / tsc checks, seeded JS review PRs</li><li>RL and a benchmark for the bug-finding agents on planted bugs</li><li>631 tests, scripted agents, fake GitHub, Linear and Jira</li></ul></div>
+    <div class="card rev"><h3>Next</h3><ul><li><b>harder eval sets</b>: vague issues, multi-file bugs, contracts not in docstrings</li><li>run training round r1 on a GPU box; measure vs the 87% baseline</li><li>trained verifier for best-of-n (selection loss is 7 points)</li><li>run the planted-bug benchmark and RL for the bug-finding agents with a real model</li><li>a real JS repo end to end with a real model; yarn / pnpm lockfiles</li><li>feature agent on a real tracker; a feature benchmark from merged, ticket-linked PRs</li></ul></div>
   </div>
   <div class="card dark" style="margin-top:22px"><p class="big" style="color:#fff;margin:0">The bet: execution feedback (hidden tests, reproductions, lint gates) makes every agent decision checkable, and a cheap student trained on exactly where it fails can close most of the gap to the teacher.</p></div>
 </section>
