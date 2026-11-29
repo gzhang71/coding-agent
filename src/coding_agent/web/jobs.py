@@ -434,10 +434,13 @@ class JobRunner:
         """Ask the forge what happened to every open PR the agent opened. A merged PR confirms the
         notes its run left in the repo's memory; one closed without merging marks them doubtful
         (repos.RepoRegistry.settle). The server runs this every PR_SYNC_INTERVAL seconds."""
-        counts = {"checked": 0, "merged": 0, "closed": 0, "errors": 0}
+        counts = {"checked": 0, "merged": 0, "closed": 0, "reverted": 0, "errors": 0}
         for job in self.store.list():
             for bug in job.bugs:
                 pr = bug.pr or {}
+                if pr.get("state") == "merged" and pr.get("number"):
+                    self._check_revert(job, bug, counts)
+                    continue
                 if pr.get("state") != "open" or not pr.get("number"):
                     continue
                 try:
@@ -455,13 +458,41 @@ class JobRunner:
                 if not outcome:
                     continue
                 counts[outcome] += 1
-                bug.pr = {**pr, "state": outcome, "settled": time.time()}
+                bug.pr = {**pr, "state": outcome, "settled": time.time(),
+                          **({"merge_sha": d.get("merge_commit_sha"), "merged_at": d.get("merged_at"),
+                              "title": d.get("title")} if outcome == "merged" else {})}
                 n = self.repos.settle(job.repo["slug"], job.id, outcome, bug.id)
                 self._log(job, f"PR {pr.get('url')} was {'merged' if outcome == 'merged' else 'closed without merging'}"
                                + (f"; {n} memory note(s) {'confirmed' if outcome == 'merged' else 'marked doubtful'}"
                                   if n else ""), bug)
                 self.store.save(job)
         return counts
+
+    def _check_revert(self, job: Job, bug: Bug, counts: dict) -> None:
+        """A merged PR reverted on its base branch within REVERT_WINDOW_DAYS counts as "reverted":
+        its notes become doubtful, and rl-outcomes scores it like a PR closed without merging."""
+        pr = bug.pr
+        if pr.get("revert_checked_until") or not pr.get("merged_at"):
+            return
+        try:
+            forge = self.forge_factory(parse_repo_url(job.config.repo_url), self.store.dir(job))
+            if not hasattr(forge, "commit_messages"):
+                return
+            msgs = forge.commit_messages(job.repo.get("base_branch") or "main", pr["merged_at"])
+        except Exception as e:  # noqa: BLE001
+            counts["errors"] += 1
+            self._log(job, f"couldn't check {pr.get('url')} for a revert: {str(e)[:200]}", bug)
+            return
+        if is_revert_of(msgs, pr.get("merge_sha"), pr.get("title")):
+            bug.pr = {**pr, "state": "reverted", "settled": time.time()}
+            counts["reverted"] += 1
+            n = self.repos.settle(job.repo["slug"], job.id, "closed", bug.id)
+            self._log(job, f"PR {pr.get('url')} was merged and then reverted"
+                           + (f"; {n} memory note(s) marked doubtful" if n else ""), bug)
+            self.store.save(job)
+        elif time.time() - (pr.get("settled") or 0) > REVERT_WINDOW_DAYS * 86400:
+            bug.pr = {**pr, "revert_checked_until": time.time()}    # it stuck: stop asking
+            self.store.save(job)
 
     def resume_interrupted(self) -> list[Job]:
         """Re-run the jobs a server restart cut off (JobStore.interrupted), from the start."""
@@ -558,7 +589,7 @@ class JobRunner:
     def open_pr(self, job: Job, bug: Bug, wait: bool = False) -> None:
         if not bug.patch:
             raise ValueError("this bug has no patch")
-        if bug.pr and bug.pr.get("state") in ("opening", "open"):
+        if bug.pr and bug.pr.get("state") in HAS_PR:
             return
         bug.pr = {"state": "opening"}
         self.store.save(job)
@@ -910,7 +941,7 @@ class JobRunner:
         self.store.save(job)
 
     def _wants_pr(self, job: Job, bug: Bug) -> bool:
-        if not (job.repo.get("can_open_prs") and bug.patch) or (bug.pr and bug.pr.get("state") in ("open", "opening")):
+        if not (job.repo.get("can_open_prs") and bug.patch) or (bug.pr and bug.pr.get("state") in HAS_PR):
             return False
         if bug.lint and not bug.lint.get("passed", True):
             return False
@@ -1265,6 +1296,21 @@ def sensitive_paths(patch: str) -> list[str]:
     """Files in `patch` that run in CI or deployment, or hold credentials."""
     files = re.findall(r"^diff --git a/\S+ b/(\S+)$", patch or "", re.M)
     return sorted({f for f in files if SENSITIVE.search(f)})
+
+
+REVERT_WINDOW_DAYS = 14
+HAS_PR = ("opening", "open", "merged", "closed", "reverted")   # every PR state but "failed": don't open another
+
+
+def is_revert_of(messages: list[str], merge_sha: str | None, title: str | None) -> bool:
+    """Does any commit message revert this PR? (`git revert` writes 'This reverts commit <sha>';
+    GitHub's Revert button titles it 'Revert "<PR title>"'.)"""
+    for m in messages:
+        if merge_sha and re.search(rf"This reverts commit {re.escape(merge_sha[:12])}", m):
+            return True
+        if title and m.startswith(f'Revert "{title}"'):
+            return True
+    return False
 
 
 def display_report(report: str) -> str:

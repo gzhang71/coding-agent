@@ -69,7 +69,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .forge import ForgeError, github_token
-from .jobs import DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
+from .jobs import HAS_PR, DEFAULT_TEST_CMD, MAX_DESCRIPTION, JobConfig, JobRunner, JobStore
 from .profile import parse_user_rules
 from .review import ReviewConfig, ReviewRunner, ReviewStore
 from .repos import repo_id
@@ -387,7 +387,7 @@ def make_handler(runner: JobRunner, reviews: ReviewRunner):
                     return self._err(404, "no such job")
                 if not job.repo.get("can_open_prs"):
                     return self._err(400, "this repo is not on GitHub")
-                todo = [b for b in job.bugs if b.status == "verified" and not (b.pr and b.pr.get("state") in ("open", "opening"))]
+                todo = [b for b in job.bugs if b.status == "verified" and not (b.pr and b.pr.get("state") in HAS_PR)]
                 for b in todo:
                     runner.open_pr(job, b)
                 return self._json({"ok": True, "opening": [b.id for b in todo]}, 202)

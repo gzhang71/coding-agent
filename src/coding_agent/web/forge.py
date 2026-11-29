@@ -167,6 +167,13 @@ class GitHubForge(LocalForge):
     def pr(self, number: int) -> dict:
         return self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/pulls/{number}")
 
+    def commit_messages(self, branch: str, since_iso: str, limit: int = 100) -> list[str]:
+        """Messages of the commits on `branch` since `since_iso` (newest first)."""
+        from urllib.parse import quote
+        res = self.api("GET", f"/repos/{self.ref.owner}/{self.ref.name}/commits?sha={quote(branch)}"
+                              f"&since={quote(since_iso)}&per_page={min(limit, 100)}")
+        return [(c.get("commit") or {}).get("message", "") for c in res or []]
+
     def pr_files(self, number: int, limit: int = 300) -> list[dict]:
         files, page = [], 1
         while len(files) < limit:

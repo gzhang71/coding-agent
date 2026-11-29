@@ -9,6 +9,7 @@ format:
 
     merged                 +1   people kept the change
     closed without merging -1   they didn't
+    reverted               -1   merged, then reverted on the base branch within 14 days
 
 Rewards are centred on their mean and scaled by --weight (advantage = weight * (r - mean)), as for
 the review agent's real outcomes (rl_review.outcome_records). The episodes came from whatever model
@@ -24,7 +25,7 @@ from pathlib import Path
 from .rl import write_batch
 from .rl_review import to_record
 
-REWARD = {"merged": 1.0, "closed": -1.0}
+REWARD = {"merged": 1.0, "closed": -1.0, "reverted": -1.0}
 
 
 def settled(jobs_dir: Path) -> list[tuple[dict, dict, list[dict]]]:
@@ -71,7 +72,8 @@ def cmd_rl_outcomes(a) -> int:
     recs = outcome_records(Path(a.jobs), a.weight)
     rows = settled(Path(a.jobs))
     merged = sum(b["pr"]["state"] == "merged" for _, b, _ in rows)
-    print(f"{len(rows)} settled PR(s): {merged} merged, {len(rows) - merged} closed without merging", file=sys.stderr)
+    print(f"{len(rows)} settled PR(s): {merged} merged and kept, {len(rows) - merged} closed unmerged or reverted",
+          file=sys.stderr)
     if len(rows) and merged in (0, len(rows)):
         print("every outcome is the same, so every advantage is 0: nothing to learn from yet", file=sys.stderr)
     write_batch(recs, a.out)

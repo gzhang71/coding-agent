@@ -268,7 +268,7 @@ def test_sync_prs_settles_merged_and_closed_prs(tmp_path):
     runner.store.save(job)
     runner.repos.add_notes("acme/shop", [{"text": f"Fix: bug {i}. Changed a.py.", "ref": job.id, "bug": f"t{i}",
                                           "source": "fix"} for i in (1, 2)])
-    assert runner.sync_prs() == {"checked": 3, "merged": 1, "closed": 1, "errors": 1}
+    assert runner.sync_prs() == {"checked": 3, "merged": 1, "closed": 1, "reverted": 0, "errors": 1}
     assert [b.pr["state"] for b in job.bugs] == ["merged", "closed", "open", "open"]
     assert [n["outcome"] for n in runner.repos.notes("acme/shop")] == ["merged", "closed"]   # each its own PR's
     assert runner.sync_prs()["checked"] == 1                                   # settled PRs aren't asked again
@@ -293,3 +293,62 @@ def test_update_layout_follows_moved_code(tmp_path):
     assert "shop/__init__.py" not in delta["added"] and new["overview"] == "o"
     again, delta2 = P.update_layout(new, repo)
     assert delta2 == {"added": [], "removed": []} and again is new
+
+
+
+def test_a_merged_pr_that_gets_reverted_counts_against_it(tmp_path):
+    messages = []
+
+    class Forge:
+        def __init__(self, ref, wd):
+            pass
+
+        def pr(self, number):
+            return {"state": "closed", "merged": True, "merged_at": "2026-11-01T00:00:00Z",
+                    "merge_commit_sha": "abcdef1234567890", "title": "ENG-7: Add mul()"}
+
+        def commit_messages(self, branch, since):
+            assert branch == "main" and since == "2026-11-01T00:00:00Z"
+            return list(messages)
+
+    runner = J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda m: None,
+                         forge_factory=Forge)
+    job = runner.store.create(J.JobConfig(repo_url="https://github.com/acme/shop"))
+    job.repo = {"slug": "acme/shop", "base_branch": "main"}
+    job.bugs = [J.Bug("f1", "ENG-7: Add mul()", "feature", "ps", status="implemented",
+                      pr={"state": "open", "number": 3, "url": "https://github.com/acme/shop/pull/3"})]
+    runner.store.save(job)
+    runner.repos.add_notes("acme/shop", [{"text": "Feature: mul. Changed calc/ops.py.", "ref": job.id, "bug": "f1",
+                                          "source": "feature"}])
+    assert runner.sync_prs()["merged"] == 1 and job.bugs[0].pr["merge_sha"] == "abcdef1234567890"
+    assert runner.repos.notes("acme/shop")[0]["outcome"] == "merged"
+    assert runner.sync_prs()["reverted"] == 0 and job.bugs[0].pr["state"] == "merged"     # nothing reverted yet
+    messages.append('Revert "ENG-7: Add mul()"\n\nThis reverts commit abcdef1234567890aaaa.')
+    assert runner.sync_prs()["reverted"] == 1 and job.bugs[0].pr["state"] == "reverted"
+    assert runner.repos.notes("acme/shop")[0]["outcome"] == "closed"
+    assert J.is_revert_of(["This reverts commit abcdef123456."], "abcdef1234567890", None)
+    assert not J.is_revert_of(['Revert "something else"'], "ffff", "ENG-7: Add mul()")
+
+
+def test_a_settled_pr_is_never_opened_again(tmp_path):
+    opened = []
+
+    class Forge(J.LocalForge):
+        can_open_prs = True
+
+        def __init__(self, ref, wd):
+            pass
+
+    runner = J.JobRunner(J.JobStore(tmp_path / "jobs"), backend="local", policy_factory=lambda m: None,
+                         forge_factory=Forge)
+    runner._open_pr = lambda job, bug: opened.append(bug.id)
+    job = runner.store.create(J.JobConfig(repo_url="https://github.com/acme/shop", auto_pr=True))
+    job.repo = {"slug": "acme/shop", "can_open_prs": True}
+    for state in ("merged", "closed", "reverted"):
+        bug = J.Bug("t1", "x", "tests", "ps", status="verified", patch="diff", pr={"state": state, "number": 1})
+        runner.open_pr(job, bug, wait=True)
+        assert not runner._wants_pr(job, bug) and bug.pr["state"] == state
+    assert opened == []
+    failed = J.Bug("t2", "x", "tests", "ps", status="verified", patch="diff", pr={"state": "failed"})
+    runner.open_pr(job, failed, wait=True)
+    assert opened == ["t2"]                                    # a failed attempt can be retried

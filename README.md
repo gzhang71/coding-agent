@@ -261,7 +261,8 @@ when a PR opens, for repos you list once you turn reviews on (`"reviews": {"enab
 "repos": ["acme/shop"]}`). Reviews start as drafts, and drafts and the agent's own PRs are
 skipped. Each hook is refused unless its secret is set (`LINEAR_WEBHOOK_SECRET`,
 `JIRA_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_SECRET`) and the request's HMAC-SHA256 signature matches.
-The server listens on 127.0.0.1, so expose only `/api/hooks/*` through a tunnel or proxy.
+The server listens on 127.0.0.1, so expose only `/api/hooks/*` through a tunnel or proxy. The
+settings are also on the Repositories page, under **Webhooks**.
 
 **Review PRs** (`/reviews` on the same server): paste a GitHub PR URL. It checks CI, runs the tests
 and the repo's checks base vs PR, and a reviewer agent writes a review in your voice (learned from
@@ -399,7 +400,9 @@ The stages, in order:
 16. **`rl-outcomes`** (`student-train --job-outcomes runs/web`): the coding agent's own PRs from the
     web app. Each run saves the agent's episode (`trajectory-<bug>-fix.json`, plus `-revision`), and
     the server checks the PRs every 30 minutes. A merged PR is +1 and one closed without merging is
-    −1; the rewards are centred and weighted 0.3, as an off-policy second `--data` file for train-rl.
+    −1, as is one merged and then reverted on its base branch within 14 days (a `This reverts
+    commit` message or GitHub's `Revert "<title>"`). The rewards are centred and weighted 0.3, as
+    an off-policy second `--data` file for train-rl.
 
 **Promoting a new adapter** (`repo-fix promote`, no model calls). A deployed adapter becomes the
 default only if it passes held-out checks; before this, switching was a hand edit of

@@ -58,6 +58,8 @@ function revisionNote(rev) {
     unchanged: "the coding agent made no changes"}[rev.outcome] || "";
   return `<div class="hint" style="margin-top:6px">First review: ${fr.blocking || 0} blocking, risk ${esc(fr.risk || "?")} · ${what}</div>`;
 }
+const HAS_PR = ["opening", "open", "merged", "closed", "reverted"];
+const PR_STATE = {merged: "merged", closed: "closed unmerged", reverted: "merged, then reverted"};
 const BUG_BUSY = new Set(["reviewing", "approved", "fixing", "checking", "verifying", "reviewing_code"]);
 const REVIEWABLE = new Set(["needs_review", "rejected"]);
 const LABEL = {queued: "queued", cloning: "cloning", setup: "installing deps", discovering: "finding bugs", fixing: "fixing",
@@ -326,7 +328,7 @@ function bugCard(job, b) {
   const decide = REVIEWABLE.has(b.status) ? `<button class="primary" data-approve="${esc(b.id)}">Approve &amp; fix</button>
       <button data-dismiss="${esc(b.id)}">Dismiss</button>` : "";
   let pr = "";
-  if (b.pr && b.pr.state === "open") pr = `<a class="btn" href="${esc(b.pr.url)}" target="_blank" rel="noopener">${badge("open")} PR #${esc(b.pr.number)}</a>`;
+  if (b.pr && ["open", "merged", "closed", "reverted"].includes(b.pr.state)) pr = `<a class="btn" href="${esc(b.pr.url)}" target="_blank" rel="noopener">${b.pr.state === "open" ? badge("open") : `<span class="badge b-${b.pr.state === "merged" ? "verified" : "unverified"}">${esc(PR_STATE[b.pr.state])}</span>`} PR #${esc(b.pr.number)}</a>`;
   else if (b.pr && b.pr.state === "opening") pr = `<button disabled>${badge("opening")}</button>`;
   else if (b.patch && job.repo.can_open_prs) {
     const isConf = confirming === b.id;
@@ -396,8 +398,8 @@ function renderJob(job) {
   const n = job.bugs.length, ver = job.bugs.filter(b => b.status === "verified").length;
   const prs = job.bugs.filter(b => b.pr && b.pr.state === "open").length;
   const waiting = job.bugs.filter(b => REVIEWABLE.has(b.status)).length;
-  const canBulk = job.repo.can_open_prs && job.bugs.some(b => b.status === "verified" && !(b.pr && ["open", "opening"].includes(b.pr.state)));
-  const bulkN = job.bugs.filter(b => b.status === "verified" && !(b.pr && ["open", "opening"].includes(b.pr.state))).length;
+  const canBulk = job.repo.can_open_prs && job.bugs.some(b => b.status === "verified" && !(b.pr && HAS_PR.includes(b.pr.state)));
+  const bulkN = job.bugs.filter(b => b.status === "verified" && !(b.pr && HAS_PR.includes(b.pr.state))).length;
   const base = job.repo.base_branch ? `${esc(job.repo.base_branch)} @ ${esc((job.repo.base_sha || "").slice(0, 8))} · ` : "";
   const repoLink = job.repo.is_github ? `<a href="https://github.com/${esc(job.repo.slug)}" target="_blank" rel="noopener">${esc(job.repo.slug)}</a>` : esc(job.repo.slug);
   const bl = job.baseline && job.baseline.passed !== undefined ? `<div class="stat"><b>${job.baseline.passed}</b>passing</div><div class="stat"><b>${job.baseline.failed.length}</b>failing before</div>` : "";

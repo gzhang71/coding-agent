@@ -16,6 +16,7 @@
 <div class="layout">
   <aside>
     <a class="btn wide primary" href="#/new">+ Register a repo</a>
+    <a class="btn wide" href="#/hooks" style="margin-top:6px">Webhooks</a>
     <h2>Repositories</h2>
     <div id="list"><div class="empty">No repositories yet</div></div>
   </aside>
@@ -158,10 +159,60 @@ function renderRepo(r) {
   });
 }
 
+async function renderHooks() {
+  current = null; stopPoll();
+  let h;
+  try { h = await api("/api/hooks"); } catch (err) { $("#main").innerHTML = `<div class="card"><div class="error">${esc(err.message)}</div></div>`; return; }
+  const models = sel => CONFIG.models.map(m => `<option value="${esc(m.id)}" ${m.id === sel ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+  const sec = p => h.secrets[p] ? `<span class="badge b-verified">secret set</span>` : `<span class="badge b-unverified">off: set ${p.toUpperCase()}_WEBHOOK_SECRET</span>`;
+  const repos = Object.entries(h.repos || {}).filter(([k, v]) => v).map(([k, v]) => `${k} = ${v}`).join("\n");
+  $("#main").innerHTML = `
+  <div class="card">
+    <h2 style="margin:0 0 4px;font-size:20px">Webhooks</h2>
+    <div class="hint">Point a webhook at <code>/api/hooks/linear</code>, <code>/api/hooks/jira</code> or <code>/api/hooks/github</code> through a tunnel or proxy that exposes only those paths. Each is refused unless its secret is set in <code>.env</code> and the request's signature matches.</div>
+    <div class="meta" style="margin:10px 0">Linear ${sec("linear")} Jira ${sec("jira")} GitHub ${sec("github")}</div>
+    <form id="hookform">
+      <h3 style="font-size:15px;margin:14px 0 4px">Tickets</h3>
+      <label for="h_label">Label that starts a run</label>
+      <input id="h_label" type="text" value="${esc(h.label)}">
+      <label for="h_repos">Repo for each ticket prefix <span class="hint">(one per line: <code>ENG = https://github.com/acme/shop</code>; <code>default = …</code> for the rest)</span></label>
+      <textarea id="h_repos" placeholder="ENG = https://github.com/acme/shop">${esc(repos)}</textarea>
+      <div class="row"><div><label for="h_model">Model</label><select id="h_model">${models(h.model)}</select></div></div>
+      <label><input type="checkbox" id="h_auto_pr" ${h.auto_pr ? "checked" : ""}> Open PRs automatically for verified fixes and implemented features</label>
+      <h3 style="font-size:15px;margin:14px 0 4px">Pull request reviews</h3>
+      <label><input type="checkbox" id="h_rev" ${h.reviews.enabled ? "checked" : ""}> Review PRs when they open</label>
+      <label for="h_rev_repos">Only in these repos <span class="hint">(owner/name, one per line)</span></label>
+      <textarea id="h_rev_repos" placeholder="acme/shop">${esc((h.reviews.repos || []).join("\n"))}</textarea>
+      <div class="row">
+        <div><label for="h_rev_model">Model</label><select id="h_rev_model">${models(h.reviews.model)}</select></div>
+        <div><label for="h_rev_mode">Posting</label><select id="h_rev_mode"><option value="draft" ${h.reviews.mode === "draft" ? "selected" : ""}>Draft: I post it</option><option value="auto" ${h.reviews.mode === "auto" ? "selected" : ""}>Auto, once trust is earned</option></select></div>
+      </div>
+      <div style="margin-top:18px"><button class="primary" type="submit" id="hookbtn">Save</button> <span id="hookok" class="hint"></span></div>
+      <div id="formerr"></div>
+    </form>
+  </div>`;
+  $("#hookform").addEventListener("submit", async e => {
+    e.preventDefault();
+    const map = {default: ""};
+    for (const line of $("#h_repos").value.split("\n")) {
+      const m = line.match(/^\s*([\w-]+)\s*[=:]\s*(\S+)\s*$/);
+      if (m) map[m[1].toLowerCase() === "default" ? "default" : m[1].toUpperCase()] = m[2];
+    }
+    try {
+      await post("/api/hooks", {label: $("#h_label").value.trim(), repos: map, model: $("#h_model").value,
+        auto_pr: $("#h_auto_pr").checked, reviews: {enabled: $("#h_rev").checked, model: $("#h_rev_model").value,
+        mode: $("#h_rev_mode").value, repos: $("#h_rev_repos").value.split("\n").map(x => x.trim()).filter(Boolean)}});
+      $("#formerr").innerHTML = ""; $("#hookok").textContent = "saved";
+    } catch (err) { $("#formerr").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+  });
+  loadList().catch(() => {});
+}
+
 function route() {
   const m = location.hash.match(/^#\/repo\/([\w.\-]+)/);
   if (m) openRepo(m[1]);
   else if (location.hash === "#/new") renderNew();
+  else if (location.hash === "#/hooks") renderHooks();
   else loadList().then(repos => { if (repos.length) location.hash = `#/repo/${repos[0].id}`; else renderNew(); }).catch(() => renderNew());
 }
 window.addEventListener("hashchange", route);
