@@ -23,3 +23,4 @@ data/features/demo_shop_repo/
 
 # built by scripts/make_hard_sets.py (a git repo of its own)
 data/hard/shop_repo/
+data/real/

@@ -29,6 +29,9 @@ points are within noise (see the correction in BASELINE.md). The training steps 
 The seed set is close to its ceiling. The hard sets (below) are not, for the student: 77% on
 hard bugs, 72% on hard features, 11/20 on hard triage. Opus is still at 100% on every hard set
 (see BASELINE.md, 2026-11-29).
+On real repos (37 GitHub issues in astroid, click, tomlkit and more-itertools, fixed after Opus's
+cutoff) Opus resolves 68%, and 83% of the 24 instances whose issue specifies what the hidden tests
+check. The student run is blocked on the Fireworks key.
 
 ## Architecture
 
@@ -310,6 +313,11 @@ repo-fix eval data/features/hard_shop.jsonl --model student --samples 3 --temper
 repo-fix rl-bugfind-rollouts data/bugfind/hard_shop.jsonl --model claude-opus-5-5 --eval --yes
 repo-fix review-bench data/review_bench/hard_shop.jsonl --model claude-opus-5-5 --yes
 repo-fix triage-bench data/triage/hard_shop.jsonl --repo data/hard/shop_repo --model claude-opus-5-5 --yes
+# real repos: closed GitHub issues + the PRs that fixed them, merged after the cutoff
+python scripts/make_real_sets.py clone && python scripts/make_real_sets.py images
+repo-fix --sandbox-image repo-fix-env:real-click eval data/real_eval/click.jsonl --model claude-opus-5-5 --max-steps 60
+repo-fix real-instances data/real/click --github pallets/click --merged-since 2026-07-01 --out x.jsonl  # mine
+repo-fix real-instances data/real/click --github pallets/click --merged-since x --out x.jsonl --audit claude-opus-5-5 --yes
 # noise-aware: mean pass@1 over 3 samples, plus pass@3 (the best-of-n ceiling)
 repo-fix eval runs/splits/dev.jsonl --model student --samples 3 --temperature 0.7
 # best-of-n with the execution reranker (reports chosen vs oracle accuracy)
@@ -593,10 +601,12 @@ src/coding_agent/
 scripts/
   build_seed_dataset.py, seed_specs/     the 100 seed instances
   make_hard_sets.py, hard_specs/         the hard sets (fix, feature, bug-finding, review, triage)
+  make_real_sets.py                      the real-repo eval: clone, env images, mine, validate, audit
   train_lora.py                          LoRA training: sft, dpo, pg (GRPO), tokenkl, gkd; retention KL anchor
   interpolate_lora.py                    scale an adapter toward the base (WiSE-FT)
   eval_retrieval_paraphrase.py           retrieval backend comparison
 docker/sandbox.Dockerfile                sandbox image
 data/demos/seed.jsonl, data/repos/       100 validated demos + their repos
 data/hard/shop_src/                      shopcart 0.4, the codebase the hard sets are built on
+data/real_eval/                          real-repo instances (issues fixed after the cutoff); clones in data/real/
 ```

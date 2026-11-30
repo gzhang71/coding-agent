@@ -278,3 +278,39 @@ def test_env_image_commit_race_is_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(envsetup, "image_exists", lambda tag: False)
     with pytest.raises(envsetup.SetupError):
         envsetup.build_env_image(tmp_path, "repo-fix-env:cache-x", base_image="b")
+
+
+# ---- big suites: output past the exec cap, batched grading -----------------------------------------
+def _big_py_repo(tmp_path, n=400):
+    repo = tmp_path / "big"
+    (repo / "tests").mkdir(parents=True)
+    body = "import pytest\n\n@pytest.mark.parametrize('i', range(%d))\ndef test_long_name_to_fill_output(i):\n" \
+           "    assert i != 7\n\ndef test_other():\n    pass\n" % n
+    (repo / "tests" / "test_big.py").write_text(body)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], cwd=repo, check=True)
+    return repo
+
+
+def test_big_suite_keeps_every_pass_and_grading_batches(tmp_path):
+    repo = _big_py_repo(tmp_path)
+    cmd = "python -m pytest -q -p no:cacheprovider"
+    with RepoEnv(str(repo), backend="local") as env:
+        run = TR.run(env, cmd, timeout=120)
+        assert len(run.passed) == 400 and run.failed == {"tests/test_big.py::test_long_name_to_fill_output[7]"}
+        assert len(TR.run(env, cmd, timeout=120, log=None).passed) < 400        # the capped exec output
+        calls = []
+        real = env.run
+        env.run = lambda c, timeout=120: (calls.append(c), real(c, timeout))[1]
+        ids = sorted(run.passed | run.failed)
+        got = TR.run_ids(env, cmd, ids)
+        assert got == {i: i not in run.failed for i in ids}
+        assert len(calls) == 2              # one session for all 401, one rerun for the failing id
+
+
+def test_pytest_ids_with_spaces_survive_parsing():
+    run = TR.parse_pytest("PASSED t.py::a[x y]\nPASSED t.py::b\nFAILED t.py::c[q r] - assert [1] == 2\n"
+                          "FAILED t.py::d - boom\nERROR t.py\nSKIPPED [1] t.py:3: why\nPASSED t.py::e[p]")
+    assert run.passed == {"t.py::a[x y]", "t.py::b", "t.py::e[p]"}
+    assert run.failed == {"t.py::c[q r]", "t.py::d", "t.py"}

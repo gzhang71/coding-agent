@@ -29,7 +29,8 @@ from pathlib import Path
 
 REPORT = ".git/repofix-report.json"
 ROOT_MARK = "REPOFIX_ROOT="
-_OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED) (\S+)")
+# A parametrized id can hold spaces ("t.py::test[a b]"); FAILED / ERROR lines may add " - message".
+_OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED) (\S+?\[.*?\](?= - |$)|\S+)")
 
 
 @dataclass
@@ -158,9 +159,13 @@ def parse(test_cmd: str, output: str, returncode: int = 0, timed_out: bool = Fal
     return parse_pytest(output, returncode, timed_out)
 
 
-def run(env, test_cmd: str, ids: list[str] | None = None, timeout: int = 900, log: str | None = None) -> TestRun:
-    """Run tests in `env` (a RepoEnv) and read the results. With `log`, the output goes to that
-    file first: exec output is capped and big suites would lose failure details."""
+LOG = ".git/repofix-tests.log"
+
+
+def run(env, test_cmd: str, ids: list[str] | None = None, timeout: int = 900, log: str | None = LOG) -> TestRun:
+    """Run tests in `env` (a RepoEnv) and read the results. The output goes to `log` first and is read
+    back whole: exec output is capped (8 KB), and a big suite's -rA report would lose most of its
+    PASSED lines, shrinking PASS_TO_PASS and hiding passes. log=None reads the capped exec output."""
     cmd = command(test_cmd, ids)
     if log:
         r = env.run(f"( {cmd} ) > {log} 2>&1", timeout=timeout)
@@ -180,10 +185,26 @@ def run(env, test_cmd: str, ids: list[str] | None = None, timeout: int = 900, lo
     return parse(test_cmd, out, r.returncode, r.timed_out, report)
 
 
+BATCH_MIN = 20
+
+
 def run_ids(env, test_cmd: str, ids: list[str], timeout: int = 300) -> dict[str, bool]:
-    """Pass / fail per id, one process per id so results stay unambiguous (the grader)."""
+    """Pass / fail per id (the grader).
+
+    A few ids run one process each, so results stay unambiguous. Many pytest ids (a real repo's
+    PASS_TO_PASS runs to thousands, and one process each would take most of an hour) run as one
+    session over the files that hold them, the way they were labelled; an id that session doesn't
+    report as passed is rerun on its own, so batching can only ever save time, never fail a test."""
+    if kind(test_cmd) == "pytest" and len(ids) >= BATCH_MIN:
+        files = sorted({tid.split("::")[0] for tid in ids})
+        res = run(env, test_cmd, files, max(timeout, 900))
+        out = {tid: True for tid in ids if tid in res.passed}
+        for tid in ids:
+            if tid not in out:
+                out[tid] = env.run(f"{test_cmd} {_q(tid)}", timeout=timeout).returncode == 0
+        return out
     if not is_js(test_cmd):
-        return {tid: env.run(f"{test_cmd} {tid}", timeout=timeout).returncode == 0 for tid in ids}
+        return {tid: env.run(f"{test_cmd} {_q(tid)}", timeout=timeout).returncode == 0 for tid in ids}
     out = {}
     for tid in ids:
         res = run(env, test_cmd, [tid], timeout)

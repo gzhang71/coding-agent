@@ -349,3 +349,95 @@ merged history.
   image is present.
 - **`bugfind-cases --max-caught N`** skips mutations caught by more than N tests. A bug that
   breaks every `Cart.add` is found by any smoke run.
+
+## 2026-11-29: real repos, real history (issues fixed after the cutoff)
+
+The hard sets stopped at Opus's ceiling. This eval uses real projects and real bugs: GitHub issues
+and the merged PRs that fixed them, in four pure-Python projects, merged **after Opus 5.5's training
+cutoff** (all between 2026-07-17 and 2026-11-24), so neither model can have seen the fix. This is the
+SWE-bench recipe (`repo-fix real-instances`, built by `scripts/make_real_sets.py`):
+
+- **Task:** the closed issue(s) exactly as filed: title and body, no comments (they often hold the
+  maintainers' diagnosis) and nothing from the PR.
+- **Base:** the merge commit's parent. **Gold:** the PR's source changes. **Hidden tests:** the PR's
+  test changes.
+- **FAIL_TO_PASS:** tests in those files that fail before and pass after, minus any that pass on the
+  base when run alone (order-dependent tests; 2 dropped in click). **PASS_TO_PASS:** the entire rest of
+  the suite, 630 to 2,470 tests per instance.
+- **Kept:** PRs with a source and a test change, at most 400 changed source lines, whose tests fail
+  before. Every gold patch validates in Docker.
+- **Environment:** one image per repo with its dependencies (`repo-fix-env:real-<name>`). The agent
+  runs with no network, 60 steps for every model.
+
+| Repo | Instances | Mean size | Opus 5.5 | On the verified subset |
+|---|---|---|---|---|
+| astroid (inference engine behind pylint) | 12 | 13 source lines, 2.4 F2P | 8 / 12, 10.3 steps | 5 / 6 |
+| click | 10 | 59 source lines, 6.1 F2P | 4 / 10, 16.0 steps | 3 / 5 |
+| tomlkit | 8 | 28 source lines, 3.4 F2P | 6 / 8, 15.6 steps | 5 / 6 |
+| more-itertools | 7 | 19 source lines, 2.0 F2P | 7 / 7, 9.0 steps | 7 / 7 |
+| **Total** | **37** | | **25 / 37 (68%)**, $6.66 | **20 / 24 (83%)** |
+
+Runs: `real <repo>: teacher` in `runs/repofix.sqlite`.
+
+**Opus is off the ceiling for the first time: 68% overall.** Almost all its failures are on click,
+the repo with the biggest changes. It submitted every time; none of the 12 misses ran out of steps.
+
+**But most of the gap is the benchmark, not Opus.** I read all 12 failures (the issue, Opus's patch,
+the gold patch and the failing assertion):
+
+- **4 are fair misses:**
+  - `astroid-3379`: it handled the walk stopping midway but not the first lookup failing, which
+    the issue describes.
+  - `tomlkit-620`: it accepted `fold` but didn't keep it.
+  - `click-3769`: it fixed the bar for iteration but not for `update()`.
+  - `click-3818`: it covered 2 of 4 places an interrupt can land; the issue says "regardless of
+    timing".
+- **8 test something the issue doesn't ask for:**
+  - `click-3896`: a new `context_settings=` argument.
+  - `click-3704`: the exact prefix of a deprecation message.
+  - `click-3902`: wrapping changes outside the usage line.
+  - `click-3777`: tempfile pager parameters and Windows paths.
+  - `astroid-3329`: a second, enum bug.
+  - `astroid-3311`: one particular inference result where the issue only asks for "no crash".
+  - `tomlkit-617`: an open design question the issue leaves to the maintainers, plus inline-table
+    spacing.
+  - `astroid-3302`, borderline: the neighbouring `str.format()` path.
+
+That is SWE-bench's known problem, which SWE-bench Verified fixed with human review. Picking the
+verified subset from Opus's failures would flatter Opus, so `--audit` reviews **every** instance the
+same way, before looking at any result: Opus gets the issue, the gold patch and the hidden tests and
+scores the issue's specification and the tests' scope 0–3 (`metadata.audit`). An instance is verified
+when both are ≤ 1.
+- **24 of 37 are verified.**
+- **Agreement with my reading of the 12 failures:** 10 of 12. It also calls `click-3818` vague, and
+  it misses `click-3704`'s message prefix.
+- **Unverified instances aren't all failures.** Opus still solved 5 of the 13.
+
+**What this set measures.**
+- **Overall (68%):** how often a fix that addresses the issue also matches what the maintainers
+  merged. That's the PR-acceptance question the web app faces.
+- **Verified subset (83%):** whether the model can fix what the issue asks. There is still headroom
+  above Opus on both.
+
+**The student wasn't measured.** Its endpoint started returning `401 Unauthorized` for the Fireworks
+key in `.env`, the same key that ran the hard-set baselines this morning. I deleted the four empty
+runs. Rerun once the key is replaced:
+
+    repo-fix --sandbox-image repo-fix-env:real-<name> eval data/real_eval/<name>.jsonl \
+        --model student --samples 3 --temperature 0.7 --max-steps 60
+
+**sqlglot** (15 instances, the fifth repo) is mined but still being relabelled and validated, and is
+not in this commit.
+
+**Bugs this found in the harness, fixed:**
+- **Truncated test output.** Test runs read the sandbox's exec output, which is capped at 8 KB. On a
+  real suite, `-rA` lost most PASSED lines, so PASS_TO_PASS came out at 80–100 tests instead of 600
+  to 2,500, and a pass could be reported missing. `testrunner.run` now writes to a log file and reads
+  it back whole.
+- **Shortened test IDs.** The pytest parser cut test IDs at the first space, so parametrized IDs
+  like `test[filename with R]` were shortened. The per-ID grader also passed IDs to the shell
+  unquoted.
+- **Slow grading.** The grader ran one process per test. With 2,000 PASS_TO_PASS tests, that's most
+  of an hour per grade. Large lists now run as one session over their files, the way they were
+  labelled, and any test not reported as passed is rerun alone. So batching can only save time; it
+  can't fail a test. A grade now takes seconds.
